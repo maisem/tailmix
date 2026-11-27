@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	goruntime "runtime"
@@ -72,7 +73,7 @@ func NewWireGuardEngine(cfg WireGuardEngineConfig) *WireGuardEngine {
 		alias:           cfg.Alias,
 		tun:             cfg.Tun,
 		bind:            cfg.Bind,
-		config:          cloneWGConfig(cfg.Config),
+		config:          cfg.Config.Clone(),
 		secrets:         cloneWGSecrets(cfg.Secrets),
 		shieldsUp:       cfg.ShieldsUp,
 		startRestricted: cfg.StartRestricted,
@@ -250,15 +251,15 @@ func (e *WireGuardEngine) PrepareApply(ctx context.Context, cfg wireguardcfg.Con
 		e.mu.Unlock()
 		return nil, err
 	}
-	oldConfig := cloneWGConfig(e.config)
-	oldRuntime := cloneWGConfig(e.runtime)
+	oldConfig := e.config.Clone()
+	oldRuntime := e.runtime.Clone()
 	oldSecrets := cloneWGSecrets(e.secrets)
 	oldExit := e.exitIP
 	apply := &WireGuardApply{
 		engine:     e,
 		oldPolicy:  e.policy,
-		newConfig:  cloneWGConfig(cfg),
-		newRuntime: cloneWGConfig(runtime),
+		newConfig:  cfg.Clone(),
+		newRuntime: runtime.Clone(),
 		newSecrets: cloneWGSecrets(secrets),
 		newExit:    validExitSelection(cfg, e.exitIP),
 	}
@@ -310,8 +311,8 @@ func (a *WireGuardApply) Apply() error {
 			return fmt.Errorf("apply wireguard configuration: %w", err)
 		}
 	}
-	e.config = cloneWGConfig(a.newConfig)
-	e.runtime = cloneWGConfig(a.newRuntime)
+	e.config = a.newConfig.Clone()
+	e.runtime = a.newRuntime.Clone()
 	e.secrets = cloneWGSecrets(a.newSecrets)
 	e.exitIP = a.newExit
 	a.applied = true
@@ -374,7 +375,7 @@ func (e *WireGuardEngine) PrepareShieldsUp(enabled bool) (*WireGuardShieldsUpdat
 		return nil, errors.New("wireguard engine is not started")
 	}
 	update := &WireGuardShieldsUpdate{engine: e, old: e.policy, enabled: enabled, noop: e.shieldsUp == enabled}
-	cfg := cloneWGConfig(e.config)
+	cfg := e.config.Clone()
 	exitIP := e.exitIP
 	e.mu.Unlock()
 	if update.noop {
@@ -471,7 +472,7 @@ func (e *WireGuardEngine) SetExitNodeIP(ctx context.Context, ip netip.Addr) erro
 		e.mu.Unlock()
 		return nil
 	}
-	cfg := cloneWGConfig(e.config)
+	cfg := e.config.Clone()
 	oldExit := e.exitIP
 	oldPolicy := e.policy
 	shieldsUp := e.shieldsUp
@@ -737,28 +738,13 @@ func effectiveWGSecrets(old wireguardcfg.Secrets, cfg wireguardcfg.Config, suppl
 	return result, nil
 }
 
-func cloneWGConfig(cfg wireguardcfg.Config) wireguardcfg.Config {
-	return cfg.Clone()
-}
-
 func cloneWGSecrets(s wireguardcfg.Secrets) wireguardcfg.Secrets {
 	if s.PrivateKey != nil {
 		key := *s.PrivateKey
 		s.PrivateKey = &key
 	}
-	s.PresharedKeyByPeer = mapsClone(s.PresharedKeyByPeer)
+	s.PresharedKeyByPeer = maps.Clone(s.PresharedKeyByPeer)
 	return s
-}
-
-func mapsClone[K comparable, V any](in map[K]V) map[K]V {
-	if in == nil {
-		return nil
-	}
-	out := make(map[K]V, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
 }
 
 func sameWGPacketFilter(a, b wireguardcfg.PacketFilter) bool {
@@ -871,7 +857,7 @@ func parseWGDeviceStatus(uapi string) wgDeviceRuntime {
 }
 
 func resolveWGConfigEndpoints(ctx context.Context, cfg wireguardcfg.Config) (wireguardcfg.Config, error) {
-	resolved := cloneWGConfig(cfg)
+	resolved := cfg.Clone()
 	for i := range resolved.Peers {
 		endpoint := resolved.Peers[i].Endpoint
 		if endpoint == "" {

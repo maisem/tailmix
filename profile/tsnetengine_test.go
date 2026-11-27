@@ -190,3 +190,24 @@ func TestTSNetEngineDNSContextBoundsSharedCapacity(t *testing.T) {
 		t.Fatalf("timed-out callers released active backend slots: %d", len(engine.dnsSlots))
 	}
 }
+
+func TestProfileStatusChangedIncludesExitAvailabilityEvents(t *testing.T) {
+	offline := false
+	needsLogin := ipn.NeedsLogin
+	now := time.Now()
+	for _, test := range []struct {
+		name   string
+		notify ipn.Notify
+		want   bool
+	}{
+		{"offline patch", ipn.Notify{PeerChangedPatch: []*tailcfg.PeerChange{{Online: &offline}}}, true},
+		{"profile no longer running", ipn.Notify{State: &needsLogin}, true},
+		{"last seen only", ipn.Notify{PeerChangedPatch: []*tailcfg.PeerChange{{LastSeen: &now}}}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := profileStatusChanged(test.notify); got != test.want {
+				t.Fatalf("changed=%v, want %v", got, test.want)
+			}
+		})
+	}
+}

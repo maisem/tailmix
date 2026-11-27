@@ -162,14 +162,24 @@ func (e *TSNetEngine) WatchUpdates(ctx context.Context, notify func()) error {
 		if n.ErrMessage != nil {
 			return fmt.Errorf("backend: %s", *n.ErrMessage)
 		}
-		changed := n.InitialStatus != nil || n.Prefs != nil || n.SelfChange != nil || len(n.PeersChanged) != 0 || len(n.PeersRemoved) != 0
-		if n.State != nil && *n.State == ipn.Running {
-			changed = true
-		}
-		if changed {
+		if profileStatusChanged(n) {
 			notify()
 		}
 	}
+}
+
+// Online patches carry exit availability without a full peer replacement.
+// Endpoint/last-seen-only patches do not change the policy status we project.
+func profileStatusChanged(n ipn.Notify) bool {
+	if n.InitialStatus != nil || n.Prefs != nil || n.SelfChange != nil || n.State != nil || len(n.PeersChanged) != 0 || len(n.PeersRemoved) != 0 {
+		return true
+	}
+	for _, patch := range n.PeerChangedPatch {
+		if patch != nil && patch.Online != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *TSNetEngine) Status(ctx context.Context) (Status, error) {

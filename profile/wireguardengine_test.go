@@ -145,7 +145,7 @@ func TestWireGuardConfigDiffRotationAndAddressFamilies(t *testing.T) {
 		Addresses: []netip.Addr{netip.MustParseAddr("100.64.0.1")},
 		Peers:     []wireguardcfg.Peer{{Name: "peer", PublicKey: oldPublic, Addresses: []netip.Addr{netip.MustParseAddr("100.64.0.2")}, ExitNode: true}},
 	}
-	newCfg := cloneWGConfig(oldCfg)
+	newCfg := oldCfg.Clone()
 	newCfg.Peers[0].PublicKey = newPublic
 	ip := netip.MustParseAddr("100.64.0.2")
 	uapi := diffWGConfig(oldCfg, wireguardcfg.Secrets{}, ip, newCfg, wireguardcfg.Secrets{}, ip)
