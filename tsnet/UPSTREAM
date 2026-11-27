@@ -2,3 +2,7 @@ repository https://github.com/tailscale/tailscale
 commit fad8b9b8a957c3d4d81d1d9f61c09090dd8d0ba3
 module tailscale.com v1.101.0-pre.0.20260630140925-fad8b9b8a957
 path tsnet
+ssh-auth-callback-commit 27047635f237d1f3e0b08c0f487674757f30d2f7
+ssh-auth-callback-module tailscale.com v1.104.4
+close-before-start-commit cbc74fe48ef1b1649f69a4d9a602319427e25102
+close-before-start-module tailscale.com v1.104.7

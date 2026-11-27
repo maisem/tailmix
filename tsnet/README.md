@@ -5,6 +5,18 @@ This package was forked from
 published as `tailscale.com v1.101.0-pre.0.20260630140925-fad8b9b8a957`.
 The machine-readable source record is in [UPSTREAM](UPSTREAM).
 
+Two later upstream changes are applied verbatim on top of that snapshot, each
+taken from the named release:
+
+- the SSH authorization callback API, its forwarding, and the `ListenSSH`
+  trust model documentation, as released in
+  [`tailscale/tailscale@27047635f237d1f3e0b08c0f487674757f30d2f7`](https://github.com/tailscale/tailscale/commit/27047635f237d1f3e0b08c0f487674757f30d2f7)
+  (`tailscale.com v1.104.4`); and
+- the `Server.Close` guard for a server whose start failed before its system
+  was set up, as released in
+  [`tailscale/tailscale@cbc74fe48ef1b1649f69a4d9a602319427e25102`](https://github.com/tailscale/tailscale/commit/cbc74fe48ef1b1649f69a4d9a602319427e25102)
+  (`tailscale.com v1.104.7`).
+
 tailmix carries the fork to expose the embedded `LocalBackend` to Tailscale's
 `ipnserver`. This lets each profile provide the native LocalAPI, including the
 same peer-credential authentication and read/write permission checks as
