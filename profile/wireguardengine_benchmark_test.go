@@ -225,7 +225,7 @@ func newWireGuardTailmixBenchmarkFixture(tb testing.TB) *wireGuardBenchmarkFixtu
 		}, mapper, nil)
 		done := make(chan error, 1)
 		muxDone[i] = done
-		go func() { done <- mux.Run(ctx) }()
+		go func() { done <- mux.Run(ctx, hostTUNs[i]) }()
 	}
 
 	fixture := &wireGuardBenchmarkFixture{

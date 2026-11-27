@@ -299,7 +299,7 @@ func (s *supervisor) startAggregateLocked() error {
 		s.mux.SetActivityTracker(&s.leaseActivity)
 		s.mux.SetLocalPacketHandler(dnsService)
 		go func() {
-			if err := s.mux.Run(s.ctx); err != nil && s.ctx.Err() == nil {
+			if err := s.mux.Run(s.ctx, host); err != nil && s.ctx.Err() == nil {
 				s.networkErr <- fmt.Errorf("TUN multiplexer: %w", err)
 			}
 		}()

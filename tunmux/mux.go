@@ -25,11 +25,12 @@ type Mux struct {
 	logf     logger.Logf
 	activity *effectiveip.ActivityTracker
 
-	mu       sync.RWMutex
-	profiles map[string]*ChanTUN
-	workers  map[string]profileWorker
-	runCtx   context.Context
-	errCh    chan error
+	mu          sync.RWMutex
+	profiles    map[string]*ChanTUN
+	workers     map[string]profileWorker
+	runCtx      context.Context
+	errCh       chan error
+	workersDone sync.WaitGroup
 }
 
 type profileWorker struct {
@@ -107,6 +108,9 @@ func (m *Mux) AddProfile(profileID string, profileTun *ChanTUN) error {
 	if _, ok := m.profiles[profileID]; ok {
 		return fmt.Errorf("profile %q already has a TUN", profileID)
 	}
+	if m.runCtx != nil && m.runCtx.Err() != nil {
+		return fmt.Errorf("TUN mux is stopped")
+	}
 	m.profiles[profileID] = profileTun
 	if m.runCtx != nil {
 		m.startProfileWorkerLocked(profileID, profileTun)
@@ -128,41 +132,55 @@ func (m *Mux) RemoveProfile(profileID string) {
 	}
 }
 
-// Run forwards packets in both directions until ctx is canceled or the host
-// TUN fails. The caller owns all TUN devices and must close the host device to
-// unblock its Read when canceling the context.
-func (m *Mux) Run(ctx context.Context) error {
+// Run forwards packets until ctx is canceled or a worker fails.
+// It closes hostOwner to unblock I/O and joins all workers before returning.
+// hostOwner must close the host device, including any associated route
+// cleanup, and must tolerate repeated Close calls. The caller retains
+// ownership of profile TUN devices.
+func (m *Mux) Run(ctx context.Context, hostOwner io.Closer) (retErr error) {
 	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	m.mu.Lock()
 	if m.runCtx != nil {
 		m.mu.Unlock()
+		cancel()
 		return fmt.Errorf("TUN mux is already running")
 	}
 	m.runCtx = runCtx
-	workerCount := len(m.profiles) + 2
+	m.errCh = make(chan error, 1)
+	m.workersDone.Go(func() { m.workerResult(runCtx, m.runHostToProfiles(runCtx)) })
 	if m.local != nil {
-		workerCount++
+		m.workersDone.Go(func() { m.workerResult(runCtx, m.runLocalToHost(runCtx)) })
 	}
-	m.errCh = make(chan error, workerCount)
 	for profileID, profileTun := range m.profiles {
 		m.startProfileWorkerLocked(profileID, profileTun)
 	}
 	errCh := m.errCh
 	m.mu.Unlock()
-	go func() { errCh <- m.runHostToProfiles(runCtx) }()
-	if m.local != nil {
-		go func() { errCh <- m.runLocalToHost(runCtx) }()
-	}
+	defer func() {
+		// No future AddProfile can launch a worker after cancellation. Closing
+		// host first releases both native reads and native writes before joins.
+		m.mu.Lock()
+		cancel()
+		m.mu.Unlock()
+		retErr = errors.Join(retErr, hostOwner.Close())
+		m.workersDone.Wait()
+	}()
 
 	select {
 	case <-ctx.Done():
 		return nil
 	case err := <-errCh:
-		if ctx.Err() != nil || err == nil {
+		if ctx.Err() != nil {
 			return nil
 		}
 		return err
+	}
+}
+
+func (m *Mux) workerResult(ctx context.Context, err error) {
+	select {
+	case m.errCh <- err:
+	case <-ctx.Done():
 	}
 }
 
@@ -170,17 +188,14 @@ func (m *Mux) startProfileWorkerLocked(profileID string, profileTun *ChanTUN) {
 	workerCtx, cancel := context.WithCancel(m.runCtx)
 	done := make(chan struct{})
 	m.workers[profileID] = profileWorker{cancel: cancel, done: done}
-	go func() {
+	m.workersDone.Go(func() {
 		defer close(done)
 		err := m.runProfileToHost(workerCtx, profileID, profileTun)
 		if err == nil || workerCtx.Err() != nil {
 			return
 		}
-		select {
-		case m.errCh <- err:
-		case <-m.runCtx.Done():
-		}
-	}()
+		m.workerResult(workerCtx, err)
+	})
 }
 
 func (m *Mux) runHostToProfiles(ctx context.Context) error {
@@ -216,7 +231,7 @@ func (m *Mux) runHostToProfiles(ctx context.Context) error {
 				packet.Release()
 				continue
 			}
-			if err := profileTun.injectOutboundPacket(packet); err != nil {
+			if err := profileTun.injectOutboundPacketContext(ctx, packet); err != nil {
 				packet.Release()
 				if ctx.Err() != nil {
 					return nil

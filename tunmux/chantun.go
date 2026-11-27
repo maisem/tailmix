@@ -1,6 +1,7 @@
 package tunmux
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -32,9 +33,18 @@ type ChanTUN struct {
 }
 
 func NewChanTUN(name string) *ChanTUN {
+	return NewChanTUNWithQueueSize(name, chanTUNQueueSize)
+}
+
+// NewChanTUNWithQueueSize creates a device with bounded packet queues.
+// Nonpositive sizes use the default capacity.
+func NewChanTUNWithQueueSize(name string, queueSize int) *ChanTUN {
+	if queueSize <= 0 {
+		queueSize = chanTUNQueueSize
+	}
 	t := &ChanTUN{
-		inbound:  make(chan Packet, chanTUNQueueSize),
-		outbound: make(chan Packet, chanTUNQueueSize),
+		inbound:  make(chan Packet, queueSize),
+		outbound: make(chan Packet, queueSize),
 		events:   make(chan tun.Event, 1),
 		closed:   make(chan struct{}),
 		pool:     newPacketPool(device.MessageTransportHeaderSize, chanTUNMTU),
@@ -163,11 +173,17 @@ func (t *ChanTUN) TryInjectOutbound(pkt []byte) bool {
 func (t *ChanTUN) Inbound() <-chan Packet { return t.inbound }
 
 func (t *ChanTUN) injectOutboundPacket(packet Packet) error {
+	return t.injectOutboundPacketContext(context.Background(), packet)
+}
+
+func (t *ChanTUN) injectOutboundPacketContext(ctx context.Context, packet Packet) error {
 	if !t.beginSend() {
 		return errors.New("tun closed")
 	}
 	defer t.senders.Done()
 	select {
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-t.closed:
 		return errors.New("tun closed")
 	case t.outbound <- packet:

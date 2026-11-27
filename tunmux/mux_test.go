@@ -118,7 +118,7 @@ func TestMuxRoutesOutboundPacketToSelectedProfileTun(t *testing.T) {
 	mux := NewMux(host, map[string]*ChanTUN{"work": work}, packetmap.New(table), nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go mux.Run(ctx)
+	go mux.Run(ctx, host)
 	injectTestOutbound(t, host, testUDP(hostNAT, effectivePeer))
 	select {
 	case owned := <-work.outbound:
@@ -150,7 +150,7 @@ func TestMuxRoutesInboundPacketToHostTun(t *testing.T) {
 	}), nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go mux.Run(ctx)
+	go mux.Run(ctx, host)
 	injectTestInbound(t, work, testUDP(canonicalPeer, canonicalSelf))
 	select {
 	case owned := <-host.inbound:
@@ -198,7 +198,7 @@ func TestMuxTerminatesLocalServicePackets(t *testing.T) {
 	mux.SetLocalPacketHandler(handler)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go mux.Run(ctx)
+	go mux.Run(ctx, host)
 
 	query := testUDP(clientIP, serviceIP)
 	injectTestOutbound(t, host, query)
@@ -249,7 +249,7 @@ func TestMuxAddsAndRemovesProfilesWithoutStopping(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- mux.Run(ctx) }()
+	go func() { done <- mux.Run(ctx, host) }()
 
 	work := NewChanTUN("work")
 	if err := mux.AddProfile("work", work); err != nil {
