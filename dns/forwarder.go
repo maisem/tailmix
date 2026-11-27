@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -43,7 +44,7 @@ type Forwarder struct {
 	dialer     ProfileDialer
 	queryer    ProfileDNSQueryer
 	resolvers  []*dnstype.Resolver
-	names      *MagicDNSNames
+	names      atomic.Pointer[MagicDNSNames]
 	udp        *net.UDPConn
 	tcp        net.Listener
 	addr       netip.AddrPort
@@ -92,7 +93,6 @@ func startForwarder(ctx context.Context, dialer ProfileDialer, queryer ProfileDN
 		dialer:     dialer,
 		queryer:    queryer,
 		resolvers:  cloneDNSResolvers(resolvers),
-		names:      names,
 		udp:        udp,
 		tcp:        tcp,
 		conns:      make(map[net.Conn]struct{}),
@@ -100,6 +100,7 @@ func startForwarder(ctx context.Context, dialer ProfileDialer, queryer ProfileDN
 		querySlots: make(chan struct{}, 16),
 		addr:       netip.MustParseAddrPort(fmt.Sprintf("127.0.0.1:%d", port)),
 	}
+	f.names.Store(names)
 	f.wg.Add(2)
 	go f.serveUDP()
 	go f.serveTCP()
@@ -114,6 +115,10 @@ func startForwarder(ctx context.Context, dialer ProfileDialer, queryer ProfileDN
 }
 
 const forwarderListenAttempts = 10
+
+// SetNames replaces the MagicDNS names used to finish CNAME answers. Forwarders
+// outlive reconciles, while names follow peers and their effective IPs.
+func (f *Forwarder) SetNames(names *MagicDNSNames) { f.names.Store(names) }
 
 func listenForwarder(ctx context.Context,
 	listenUDP func(string, *net.UDPAddr) (*net.UDPConn, error),
@@ -285,7 +290,7 @@ func (f *Forwarder) answer(network string, query []byte) []byte {
 	defer cancel()
 	response, err := f.exchange(ctx, network, query)
 	if err == nil {
-		response, err = f.names.finishCNAME(response)
+		response, err = f.names.Load().finishCNAME(response)
 	}
 	if err == nil {
 		return response

@@ -13,6 +13,12 @@ import (
 	"tailscale.com/util/dnsname"
 )
 
+type Record struct {
+	ProfileID   string
+	Name        string
+	EffectiveIP netip.Addr
+}
+
 type Domain struct {
 	ProfileID         string
 	Suffix            string

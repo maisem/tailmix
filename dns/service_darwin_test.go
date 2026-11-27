@@ -133,7 +133,7 @@ func TestManagerUsesNativeSplitDNSAndAnswersEffectiveIP(t *testing.T) {
 
 	const addedName = "peer.home.example"
 	addedIP := netip.MustParseAddr("10.250.0.7")
-	service := &osService{manager: manager}
+	service := &managedService{manager: manager}
 	if err := service.Configure(
 		[]Domain{{ProfileID: "home", Suffix: "home.example"}},
 		[]Record{{ProfileID: "home", Name: addedName, EffectiveIP: addedIP}},
