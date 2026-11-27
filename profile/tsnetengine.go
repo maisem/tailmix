@@ -172,8 +172,10 @@ func (e *TSNetEngine) WatchUpdates(ctx context.Context, notify func()) error {
 
 // Online patches carry exit availability without a full peer replacement.
 // Endpoint/last-seen-only patches do not change the policy status we project.
+// Login URLs, finished logins and user profiles change what status shows.
 func profileStatusChanged(n ipn.Notify) bool {
-	if n.InitialStatus != nil || n.Prefs != nil || n.SelfChange != nil || n.State != nil || len(n.PeersChanged) != 0 || len(n.PeersRemoved) != 0 {
+	if n.InitialStatus != nil || n.Prefs != nil || n.SelfChange != nil || n.State != nil || len(n.PeersChanged) != 0 || len(n.PeersRemoved) != 0 ||
+		n.BrowseToURL != nil || n.LoginFinished != nil || len(n.UserProfiles) != 0 {
 		return true
 	}
 	for _, patch := range n.PeerChangedPatch {

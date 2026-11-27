@@ -71,6 +71,9 @@ type PeerBackend interface {
 
 func Handler(backend Backend) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/events", func(w http.ResponseWriter, r *http.Request) {
+		serveEvents(backend, w, r)
+	})
 	peers, hasPeers := backend.(PeerBackend)
 	mux.HandleFunc("GET /v1/profiles/by-id/{profile}/peers", func(w http.ResponseWriter, r *http.Request) {
 		if !hasPeers {

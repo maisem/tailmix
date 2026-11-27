@@ -202,6 +202,7 @@ func TestProfileStatusChangedIncludesExitAvailabilityEvents(t *testing.T) {
 	}{
 		{"offline patch", ipn.Notify{PeerChangedPatch: []*tailcfg.PeerChange{{Online: &offline}}}, true},
 		{"profile no longer running", ipn.Notify{State: &needsLogin}, true},
+		{"login URL", ipn.Notify{BrowseToURL: new(string)}, true},
 		{"last seen only", ipn.Notify{PeerChangedPatch: []*tailcfg.PeerChange{{LastSeen: &now}}}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

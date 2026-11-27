@@ -27,6 +27,7 @@ func wireGuardApplyDegradedMessage(err error) string {
 func (s *supervisor) ApplyWireGuard(_ context.Context, requested wireguardcfg.Config, supplied wireguardcfg.Secrets) (controlapi.WireGuardProfile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.publishEventsLocked()
 	if err := s.requireDaemonUpLocked(); err != nil {
 		return controlapi.WireGuardProfile{}, err
 	}
@@ -202,6 +203,7 @@ func (s *supervisor) WireGuardProfile(_ context.Context, name string) (controlap
 func (s *supervisor) SetWireGuardShieldsUp(_ context.Context, name string, enabled bool) (controlapi.WireGuardProfile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.publishEventsLocked()
 
 	configured, err := s.configuredByNameLocked(strings.TrimSpace(name))
 	if err != nil {

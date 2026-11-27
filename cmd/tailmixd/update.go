@@ -113,6 +113,7 @@ func (s *supervisor) SetUpdatesEnabled(_ context.Context, enabled bool) (control
 	}
 	err := s.store.Save(s.st)
 	status := s.updateStatusLocked()
+	s.publishEventsLocked()
 	s.mu.Unlock()
 	if err != nil {
 		return controlapi.UpdateStatus{}, fmt.Errorf("save update policy: %w", err)
@@ -208,6 +209,7 @@ func (s *supervisor) restartingUpdateStatus() (controlapi.UpdateStatus, bool) {
 func (s *supervisor) setUpdateActivity(activity, available, lastError string, checked bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.publishEventsLocked()
 	s.st.Updates.State = activity
 	s.st.Updates.AvailableVersion = available
 	s.st.Updates.LastError = lastError

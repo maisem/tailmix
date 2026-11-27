@@ -167,6 +167,7 @@ For PowerShell, run
 
 - [Linux guide](docs/linux-install.md)
 - [Command reference: profiles, routes, exit nodes, DNS](docs/profile-management.md)
+- [Control API event stream](docs/control-events.md)
 - [Raw WireGuard profiles](docs/wireguard.md)
 - [Architecture](docs/architecture.md)
 - [Development](DEVELOPMENT.md)

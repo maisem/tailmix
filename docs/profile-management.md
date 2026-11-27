@@ -664,6 +664,7 @@ unchanged.
 
 ```text
 GET    /v1/version
+GET    /v1/events
 
 GET    /v1/profiles
 POST   /v1/profiles
@@ -705,6 +706,10 @@ The operator endpoints return `{"operators": [...]}`. `PUT` takes
 `{"operators": [...]}`, `PATCH` takes `{"add": [...], "remove": [...]}`, and
 `DELETE` clears the list. Entries keep their spelling and duplicates are
 dropped.
+
+`/v1/events` is a read-only SSE invalidation stream, not a JSON snapshot.
+See [Control API invalidations](control-events.md) for its revision-only
+contract and reconnection semantics.
 
 Mutations are serialized by the daemon lifecycle loop. A response is sent only
 after the desired state has been persisted and the corresponding live
