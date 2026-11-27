@@ -102,7 +102,10 @@ func (a *Allocator) Assign(nodes []Node) (*Plan, error) {
 		if a.NodeKey.ProfileID != b.NodeKey.ProfileID {
 			return a.NodeKey.ProfileID < b.NodeKey.ProfileID
 		}
-		return a.NodeKey.NodeID < b.NodeKey.NodeID
+		if a.NodeKey.NodeID != b.NodeKey.NodeID {
+			return a.NodeKey.NodeID < b.NodeKey.NodeID
+		}
+		return a.NodeKey.CanonicalIP.Compare(b.NodeKey.CanonicalIP) < 0
 	})
 	return out, nil
 }

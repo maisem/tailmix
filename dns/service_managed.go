@@ -132,10 +132,6 @@ func startManagedService(cfg ServiceConfig, runtime *serviceRuntime, configurato
 	}, nil
 }
 
-func (s *managedService) Configure(domains []Domain, records []Record) error {
-	return s.ConfigureFull(LiveConfig{Domains: domains, Records: records})
-}
-
 func (s *managedService) ConfigureFull(cfg LiveConfig) error {
 	dnsCfg, err := configForService(ServiceConfig{
 		Domains:       cfg.Domains,

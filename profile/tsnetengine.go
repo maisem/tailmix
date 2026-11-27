@@ -10,15 +10,17 @@ import (
 	"strings"
 	"sync"
 
+	tailmixdns "github.com/maisem/tailmix/dns"
 	"github.com/maisem/tailmix/tsnet"
 	"github.com/tailscale/wireguard-go/tun"
 
 	"golang.org/x/net/dns/dnsmessage"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnlocal"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
-	"tailscale.com/types/dnstype"
 	"tailscale.com/types/logger"
+	"tailscale.com/types/netmap"
 	"tailscale.com/util/dnsname"
 )
 
@@ -186,16 +188,16 @@ func (e *TSNetEngine) Status(ctx context.Context) (Status, error) {
 	if e.server == nil {
 		return Status{ProfileID: e.cfg.ProfileID, Alias: e.cfg.Alias, Kind: "tailscale", MagicDNSSuffix: e.cfg.MagicDNSSuffix}, nil
 	}
-	lc, err := e.server.LocalClient()
+	backend, err := e.LocalBackend()
 	if err != nil {
 		return Status{}, err
 	}
-	st, err := lc.Status(ctx)
-	if err != nil {
-		return Status{}, err
-	}
+	return projectTSNetStatus(e.cfg, backend.Status(), backend.Prefs(), backend.NetMapNoPeers()), nil
+}
+
+func projectTSNetStatus(cfg TSNetConfig, st *ipnstate.Status, prefs ipn.PrefsView, nm *netmap.NetworkMap) Status {
 	ips := slices.Clone(st.TailscaleIPs)
-	suffix := e.cfg.MagicDNSSuffix
+	suffix := cfg.MagicDNSSuffix
 	if st.CurrentTailnet != nil && st.CurrentTailnet.MagicDNSSuffix != "" {
 		suffix = st.CurrentTailnet.MagicDNSSuffix
 	}
@@ -249,51 +251,49 @@ func (e *TSNetEngine) Status(ctx context.Context) (Status, error) {
 	shieldsUp := false
 	routeAll := false
 	exitNodeID := ""
-	if prefs, err := lc.GetPrefs(ctx); err == nil {
-		shieldsUp = prefs.ShieldsUp
-		routeAll = prefs.RouteAll
-		exitNodeID = string(prefs.ExitNodeID)
+	if prefs.Valid() {
+		shieldsUp = prefs.ShieldsUp()
+		routeAll = prefs.RouteAll()
+		exitNodeID = string(prefs.ExitNodeID())
 	}
 	var dnsRoutes []DNSRouteStatus
 	var searchDomains []string
 	var services []ServiceStatus
-	if backend, err := e.LocalBackend(); err == nil {
-		if nm := backend.NetMapNoPeers(); nm != nil {
-			services = serviceStatuses(nm.Services(), suffix)
-			if suffix != "" && nm.DNS.Proxied {
-				dnsRoutes = append(dnsRoutes, DNSRouteStatus{Domain: normalizeDNSRoute(suffix), Source: "magicdns"})
+	if nm != nil {
+		services = serviceStatuses(nm.Services(), suffix)
+		if suffix != "" && nm.DNS.Proxied {
+			dnsRoutes = append(dnsRoutes, DNSRouteStatus{Domain: normalizeDNSRoute(suffix), Source: "magicdns"})
+		}
+		for domain, resolvers := range nm.DNS.Routes {
+			normalizedDomain := normalizeDNSRoute(domain)
+			if nm.DNS.Proxied && len(resolvers) == 0 && normalizedDomain == normalizeDNSRoute(suffix) {
+				continue
 			}
-			for domain, resolvers := range nm.DNS.Routes {
-				normalizedDomain := normalizeDNSRoute(domain)
-				if nm.DNS.Proxied && len(resolvers) == 0 && normalizedDomain == normalizeDNSRoute(suffix) {
-					continue
-				}
-				dnsRoutes = append(dnsRoutes, DNSRouteStatus{
-					Domain:    normalizedDomain,
-					Source:    "split-dns",
-					Resolvers: cloneResolvers(resolvers),
-				})
+			dnsRoutes = append(dnsRoutes, DNSRouteStatus{
+				Domain:    normalizedDomain,
+				Source:    "split-dns",
+				Resolvers: tailmixdns.CloneResolvers(resolvers),
+			})
+		}
+		defaultResolvers := nm.DNS.Resolvers
+		if len(defaultResolvers) == 0 {
+			defaultResolvers = nm.DNS.FallbackResolvers
+		}
+		if len(defaultResolvers) != 0 {
+			dnsRoutes = append(dnsRoutes, DNSRouteStatus{
+				Domain:    ".",
+				Source:    "default",
+				Resolvers: tailmixdns.CloneResolvers(defaultResolvers),
+			})
+		}
+		seenSearchDomains := map[string]bool{}
+		for _, raw := range nm.DNS.Domains {
+			domain := normalizeDNSRoute(raw)
+			if domain == "" || domain == "." || seenSearchDomains[domain] {
+				continue
 			}
-			defaultResolvers := nm.DNS.Resolvers
-			if len(defaultResolvers) == 0 {
-				defaultResolvers = nm.DNS.FallbackResolvers
-			}
-			if len(defaultResolvers) != 0 {
-				dnsRoutes = append(dnsRoutes, DNSRouteStatus{
-					Domain:    ".",
-					Source:    "default",
-					Resolvers: cloneResolvers(defaultResolvers),
-				})
-			}
-			seenSearchDomains := map[string]bool{}
-			for _, raw := range nm.DNS.Domains {
-				domain := normalizeDNSRoute(raw)
-				if domain == "" || domain == "." || seenSearchDomains[domain] {
-					continue
-				}
-				seenSearchDomains[domain] = true
-				searchDomains = append(searchDomains, domain)
-			}
+			seenSearchDomains[domain] = true
+			searchDomains = append(searchDomains, domain)
 		}
 	}
 	sort.Slice(dnsRoutes, func(i, j int) bool {
@@ -304,8 +304,8 @@ func (e *TSNetEngine) Status(ctx context.Context) (Status, error) {
 	})
 	sort.Strings(searchDomains)
 	return Status{
-		ProfileID:       e.cfg.ProfileID,
-		Alias:           e.cfg.Alias,
+		ProfileID:       cfg.ProfileID,
+		Alias:           cfg.Alias,
 		Kind:            "tailscale",
 		MagicDNSSuffix:  suffix,
 		BackendState:    st.BackendState,
@@ -322,7 +322,7 @@ func (e *TSNetEngine) Status(ctx context.Context) (Status, error) {
 		SearchDomains:   searchDomains,
 		RouteAll:        routeAll,
 		ExitNodeID:      exitNodeID,
-	}, nil
+	}
 }
 
 func serviceStatuses(services map[tailcfg.ServiceName]tailcfg.ServiceDetails, magicDNSSuffix string) []ServiceStatus {
@@ -429,16 +429,6 @@ func routeAdvertiserName(hostName, dnsName, nodeID string) string {
 		return dnsname.FirstLabel(dnsName)
 	}
 	return nodeID
-}
-
-func cloneResolvers(in []*dnstype.Resolver) []*dnstype.Resolver {
-	out := make([]*dnstype.Resolver, 0, len(in))
-	for _, resolver := range in {
-		if resolver != nil {
-			out = append(out, resolver.Clone())
-		}
-	}
-	return out
 }
 
 func nodeIDString(stable tailcfg.StableNodeID, numeric tailcfg.NodeID) string {

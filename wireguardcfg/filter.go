@@ -394,16 +394,11 @@ func grantKey(g Grant) string {
 	return strings.Join(g.Src, "\x00") + "\x01" + strings.Join(g.Dst, "\x00") + "\x01" + strings.Join(g.IP, "\x00")
 }
 
-func packetFiltersEqual(a, b PacketFilter) bool {
-	if len(a.Grants) != len(b.Grants) {
-		return false
-	}
-	for i := range a.Grants {
-		if !slices.Equal(a.Grants[i].Src, b.Grants[i].Src) || !slices.Equal(a.Grants[i].Dst, b.Grants[i].Dst) || !slices.Equal(a.Grants[i].IP, b.Grants[i].IP) {
-			return false
-		}
-	}
-	return true
+// Equal reports whether f and other contain the same grants in the same order.
+func (f PacketFilter) Equal(other PacketFilter) bool {
+	return slices.EqualFunc(f.Grants, other.Grants, func(a, b Grant) bool {
+		return slices.Equal(a.Src, b.Src) && slices.Equal(a.Dst, b.Dst) && slices.Equal(a.IP, b.IP)
+	})
 }
 
 // ParseSourceSelector parses a normalized source selector.

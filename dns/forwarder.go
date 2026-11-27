@@ -92,7 +92,7 @@ func startForwarder(ctx context.Context, dialer ProfileDialer, queryer ProfileDN
 		cancel:     cancel,
 		dialer:     dialer,
 		queryer:    queryer,
-		resolvers:  cloneDNSResolvers(resolvers),
+		resolvers:  CloneResolvers(resolvers),
 		udp:        udp,
 		tcp:        tcp,
 		conns:      make(map[net.Conn]struct{}),

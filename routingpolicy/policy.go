@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/maisem/tailmix/controlapi"
+	tailmixdns "github.com/maisem/tailmix/dns"
 	"github.com/maisem/tailmix/profile"
 	"github.com/maisem/tailmix/state"
 	"tailscale.com/net/tsaddr"
@@ -199,7 +200,7 @@ func BuildDNS(st state.State, statuses []profile.Status) DNSPlan {
 				ProfileID:   status.ProfileID,
 				ProfileName: names[status.ProfileID],
 				Source:      available.Source,
-				Resolvers:   resolverResources(available.Resolvers),
+				Resolvers:   ResolverResources(available.Resolvers),
 			})
 		}
 		for _, raw := range status.SearchDomains {
@@ -240,7 +241,7 @@ func BuildDNS(st state.State, statuses []profile.Status) DNSPlan {
 				entry.Active = true
 				entry.Source = cover.Source
 				entry.CoveringRoute = NormalizeDomain(cover.Domain)
-				entry.Resolvers = cloneResolvers(cover.Resolvers)
+				entry.Resolvers = tailmixdns.CloneResolvers(cover.Resolvers)
 			}
 		}
 		plan.Exact = append(plan.Exact, entry)
@@ -275,7 +276,7 @@ func BuildDNS(st state.State, statuses []profile.Status) DNSPlan {
 					Source:        available.Source,
 					Active:        true,
 					CoveringRoute: domain,
-					Resolvers:     cloneResolvers(available.Resolvers),
+					Resolvers:     tailmixdns.CloneResolvers(available.Resolvers),
 				})
 			}
 		}
@@ -680,12 +681,13 @@ func dnsResource(entry DNSEntry, names map[string]string) controlapi.DNSRouteBin
 		State:         stateValue,
 		Reason:        entry.Reason,
 		CoveringRoute: entry.CoveringRoute,
-		Resolvers:     resolverResources(entry.Resolvers),
+		Resolvers:     ResolverResources(entry.Resolvers),
 		OverriddenBy:  entry.OverriddenBy,
 	}
 }
 
-func resolverResources(in []*dnstype.Resolver) []controlapi.DNSResolver {
+// ResolverResources converts resolvers to their control API form, dropping nil entries.
+func ResolverResources(in []*dnstype.Resolver) []controlapi.DNSResolver {
 	out := make([]controlapi.DNSResolver, 0, len(in))
 	for _, resolver := range in {
 		if resolver == nil {
@@ -696,16 +698,6 @@ func resolverResources(in []*dnstype.Resolver) []controlapi.DNSResolver {
 			BootstrapResolution: append([]netip.Addr(nil), resolver.BootstrapResolution...),
 			UseWithExitNode:     resolver.UseWithExitNode,
 		})
-	}
-	return out
-}
-
-func cloneResolvers(in []*dnstype.Resolver) []*dnstype.Resolver {
-	out := make([]*dnstype.Resolver, 0, len(in))
-	for _, resolver := range in {
-		if resolver != nil {
-			out = append(out, resolver.Clone())
-		}
 	}
 	return out
 }

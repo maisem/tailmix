@@ -3,6 +3,7 @@ package dns
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 
@@ -51,7 +52,6 @@ type ServiceConfig struct {
 
 type Service interface {
 	Addr() netip.AddrPort
-	Configure([]Domain, []Record) error
 	ConfigureFull(LiveConfig) error
 	HandlePacket([]byte) bool
 	Outbound() <-chan []byte
@@ -137,16 +137,16 @@ func configForService(cfg ServiceConfig) (tailscaledns.Config, error) {
 			return tailscaledns.Config{}, fmt.Errorf("DNS route suffix %q: %w", route.Suffix, err)
 		}
 		if suffix == dnsname.FQDN(".") {
-			if defaultResolvers != nil && !sameResolvers(defaultResolvers, route.Resolvers) {
+			if defaultResolvers != nil && !slices.EqualFunc(defaultResolvers, route.Resolvers, (*dnstype.Resolver).Equal) {
 				return tailscaledns.Config{}, fmt.Errorf("default DNS route is configured more than once")
 			}
-			defaultResolvers = cloneDNSResolvers(route.Resolvers)
+			defaultResolvers = CloneResolvers(route.Resolvers)
 			continue
 		}
-		if existing, ok := routes[suffix]; ok && !sameResolvers(existing, route.Resolvers) {
+		if existing, ok := routes[suffix]; ok && !slices.EqualFunc(existing, route.Resolvers, (*dnstype.Resolver).Equal) {
 			return tailscaledns.Config{}, fmt.Errorf("DNS route %q has conflicting resolvers", suffix)
 		}
-		routes[suffix] = cloneDNSResolvers(route.Resolvers)
+		routes[suffix] = CloneResolvers(route.Resolvers)
 	}
 	searchDomains := make([]dnsname.FQDN, 0, len(cfg.SearchDomains))
 	seenSearch := map[dnsname.FQDN]bool{}
@@ -179,25 +179,8 @@ func containsAddr(addrs []netip.Addr, want netip.Addr) bool {
 	return false
 }
 
-func sameResolvers(a, b []*dnstype.Resolver) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] == nil || b[i] == nil {
-			if a[i] != b[i] {
-				return false
-			}
-			continue
-		}
-		if !a[i].Equal(b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func cloneDNSResolvers(in []*dnstype.Resolver) []*dnstype.Resolver {
+// CloneResolvers deep-copies resolvers, dropping nil entries.
+func CloneResolvers(in []*dnstype.Resolver) []*dnstype.Resolver {
 	out := make([]*dnstype.Resolver, 0, len(in))
 	for _, resolver := range in {
 		if resolver != nil {

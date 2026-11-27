@@ -72,6 +72,53 @@ func TestEffectiveLeaseFullPoolReclaimsAfterOneHour(t *testing.T) {
 	}
 }
 
+// Reconcile plans incrementally, and its allocator never frees an address on
+// its own. Reclaiming a departed peer's lease must still let a newcomer in.
+func TestEffectiveLeaseReclaimAfterIncrementalExhaustion(t *testing.T) {
+	st := state.State{
+		SyntheticPool: "100.127.0.0/30", SyntheticPoolV6: "fd6d:6e65:7400::/56",
+		NATIP: netip.MustParseAddr("100.127.0.1"), DNSIP: netip.MustParseAddr("100.127.0.2"),
+		Profiles: []state.Profile{{ID: "work", StateDir: "profiles/work"}},
+	}
+	s := newLifecycleTestSupervisor(t, st)
+	peer := func(id, ip string) tailmixprofile.PeerStatus {
+		return tailmixprofile.PeerStatus{NodeID: id, TailscaleIPs: []netip.Addr{netip.MustParseAddr(ip)}}
+	}
+	engine := &lifecycleEngine{status: retentionTestStatus()}
+	engine.status.Peers = []tailmixprofile.PeerStatus{peer("gone", "100.64.0.2"), peer("stays", "100.64.0.3")}
+	s.runtimes["work"] = &managedProfile{runtime: runtimeProfile{Engine: engine}}
+	if err := s.reconcileLocked(); err != nil {
+		t.Fatal(err)
+	}
+	leaseOf := func(nodeID string) netip.Addr {
+		for _, lease := range s.st.Leases {
+			if lease.NodeID == nodeID {
+				return lease.EffectiveIP
+			}
+		}
+		return netip.Addr{}
+	}
+	freed, kept := leaseOf("gone"), leaseOf("stays")
+
+	engine.status.Peers = []tailmixprofile.PeerStatus{peer("stays", "100.64.0.3"), peer("new", "100.64.0.9")}
+	if err := s.reconcileLocked(); !errors.Is(err, effectiveip.ErrPoolExhausted) {
+		t.Fatalf("reconcile = %v, want exhaustion", err)
+	}
+	statuses := usableStatuses(s.statusesLocked())
+	if err := s.refreshLeasesLocked(statuses, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reconcileLocked(); err != nil {
+		t.Fatalf("pool did not recover: %v", err)
+	}
+	if got := leaseOf("new"); got != freed {
+		t.Fatalf("newcomer lease = %v, want reclaimed %v", got, freed)
+	}
+	if got := leaseOf("stays"); got != kept {
+		t.Fatalf("remaining peer lease = %v, want unchanged %v", got, kept)
+	}
+}
+
 func TestEffectiveLeaseRestartGrantsFreshHour(t *testing.T) {
 	st := lifecycleTestState()
 	st.Leases = []state.EffectiveLease{retentionTestLease()}

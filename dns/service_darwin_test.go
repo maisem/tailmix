@@ -134,10 +134,10 @@ func TestManagerUsesNativeSplitDNSAndAnswersEffectiveIP(t *testing.T) {
 	const addedName = "peer.home.example"
 	addedIP := netip.MustParseAddr("10.250.0.7")
 	service := &managedService{manager: manager}
-	if err := service.Configure(
-		[]Domain{{ProfileID: "home", Suffix: "home.example"}},
-		[]Record{{ProfileID: "home", Name: addedName, EffectiveIP: addedIP}},
-	); err != nil {
+	if err := service.ConfigureFull(LiveConfig{
+		Domains: []Domain{{ProfileID: "home", Suffix: "home.example"}},
+		Records: []Record{{ProfileID: "home", Name: addedName, EffectiveIP: addedIP}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if len(capture.config.MatchDomains) != 1 || capture.config.MatchDomains[0] != wantDomain {

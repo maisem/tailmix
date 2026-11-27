@@ -249,7 +249,7 @@ func Validate(c Config) error {
 	if err != nil {
 		return fmt.Errorf("packetFilter: %w", err)
 	}
-	if !packetFiltersEqual(c.PacketFilter, normalizedFilter) {
+	if !c.PacketFilter.Equal(normalizedFilter) {
 		return errors.New("packetFilter: is not normalized")
 	}
 	return nil
