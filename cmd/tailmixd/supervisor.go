@@ -22,6 +22,7 @@ import (
 	"github.com/maisem/tailmix/effectiveip"
 	"github.com/maisem/tailmix/hosttun"
 	"github.com/maisem/tailmix/networkplan"
+	"github.com/maisem/tailmix/operator"
 	"github.com/maisem/tailmix/packetmap"
 	tailmixprofile "github.com/maisem/tailmix/profile"
 	"github.com/maisem/tailmix/profilesocket"
@@ -33,9 +34,11 @@ import (
 )
 
 type daemonConfig struct {
-	Mode         string
-	TUNName      string
-	SocketDir    string
+	Mode      string
+	TUNName   string
+	SocketDir string
+	// Operators may manage tailmixd without root. Nil allows only root.
+	Operators    *operator.Set
 	SOCKSAddr    string
 	Verbose      bool
 	LogUpload    bool
@@ -127,7 +130,7 @@ func newSupervisor(store *state.JSONStore, st state.State, initial []runtimeProf
 func (s *supervisor) Run(ctx context.Context) (retErr error) {
 	s.mu.Lock()
 	s.ctx, s.cancel = context.WithCancel(ctx)
-	s.profileAPIs = newProfileAPIGroup(s.ctx, s.cfg.SocketDir, s.cfg.Stderr)
+	s.profileAPIs = newProfileAPIGroup(s.ctx, s.cfg.SocketDir, s.cfg.Operators, s.cfg.Stderr)
 	if err := s.startAggregateLocked(); err != nil {
 		s.mu.Unlock()
 		return errors.Join(err, s.close())
@@ -151,7 +154,7 @@ func (s *supervisor) Run(ctx context.Context) (retErr error) {
 		// retry after absent leases finish their grace period.
 		fmt.Fprintln(s.cfg.Stderr, "effective IP pool exhausted; waiting for a reconciliation retry")
 	}
-	control, err := startControlServer(s.ctx, s.cfg.SocketDir, s)
+	control, err := startControlServer(s.ctx, s.cfg.SocketDir, s.cfg.Operators, s)
 	if err != nil {
 		s.mu.Unlock()
 		return errors.Join(err, s.close())

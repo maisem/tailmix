@@ -11,12 +11,12 @@ import (
 	"sync"
 
 	"github.com/maisem/tailmix/controlapi"
+	"github.com/maisem/tailmix/operator"
 	"github.com/maisem/tailmix/profilesocket"
-	"github.com/tailscale/peercred"
 	"tailscale.com/safesocket"
 )
 
-type peerUIDContextKey struct{}
+type peerCredsContextKey struct{}
 
 type controlServer struct {
 	path      string
@@ -27,7 +27,7 @@ type controlServer struct {
 	closeErr  error
 }
 
-func startControlServer(ctx context.Context, socketDir string, backend controlapi.Backend) (*controlServer, error) {
+func startControlServer(ctx context.Context, socketDir string, operators *operator.Set, backend controlapi.Backend) (*controlServer, error) {
 	path := profilesocket.ControlPath(socketDir)
 	listener, err := safesocket.Listen(path)
 	if err != nil {
@@ -44,7 +44,7 @@ func startControlServer(ctx context.Context, socketDir string, backend controlap
 	handler := controlapi.Handler(backend)
 	httpServer := &http.Server{Handler: handler}
 	if safesocket.PlatformUsesPeerCreds() {
-		httpServer.Handler = requireRootForMutations(handler)
+		httpServer.Handler = requireOperatorForMutations(operators, handler)
 		httpServer.ConnContext = controlConnContext
 	}
 	server := &controlServer{
@@ -68,29 +68,27 @@ func startControlServer(ctx context.Context, socketDir string, backend controlap
 }
 
 func controlConnContext(ctx context.Context, conn net.Conn) context.Context {
-	creds, err := peercred.Get(conn)
+	creds, err := operator.PeerCreds(conn)
 	if err != nil {
 		return ctx
 	}
-	uid, ok := creds.UserID()
-	if !ok {
-		return ctx
-	}
-	return context.WithValue(ctx, peerUIDContextKey{}, uid)
+	return context.WithValue(ctx, peerCredsContextKey{}, creds)
 }
 
-func requireRootForMutations(next http.Handler) http.Handler {
+// requireOperatorForMutations lets anyone read and only root or a configured
+// operator change anything.
+func requireOperatorForMutations(operators *operator.Set, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			next.ServeHTTP(w, r)
 			return
 		}
-		uid, _ := r.Context().Value(peerUIDContextKey{}).(string)
-		if uid != "0" {
+		creds, ok := r.Context().Value(peerCredsContextKey{}).(operator.Creds)
+		if !ok || !operators.Allows(creds) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(controlapi.NewError(
-				"permission_denied", "tailmix management commands require root"))
+				"permission_denied", "tailmix management commands require root or an operator"))
 			return
 		}
 		next.ServeHTTP(w, r)

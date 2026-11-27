@@ -639,10 +639,21 @@ must never edit the state JSON directly.
 
 Local read requests use the normal local socket access policy, so commands such
 as `tailmix status` and the various `list` commands do not require root.
-Mutations require the connecting UID to be root. The server checks peer
-credentials rather than relying on filesystem mode alone. On platforms without
-Unix peer credentials, the socket remains owner-only. A future daemon-wide
-operator setting can widen mutation access without changing the API.
+Mutations require root or an operator. Operators are set with the repeatable
+daemon flag `--operator`: a bare value is a user name, and `uid:N`, `gid:N` and
+`group:NAME` select a user ID, a group ID or a group. Names are resolved when
+the daemon starts; an unknown name stops it. The server checks peer
+credentials rather than relying on filesystem mode alone. On macOS a group
+matches the connecting process's own group list, so a new membership counts
+after the user logs in again; on Linux supplementary groups come from the user
+database. On platforms without Unix peer credentials, the socket remains
+owner-only.
+
+Operators also get full access to each profile's LocalAPI socket, so
+`tailmix ts -p <profile> ...` works without sudo. Tailscale's own operator
+pref names only one user, so tailmixd serves operator connections itself and
+passes every other connection, including root, to Tailscale's server
+unchanged.
 
 ### Endpoints
 
@@ -1093,7 +1104,6 @@ Auth key material is never added to `state.State`.
 - Add `profiles rename`.
 - Add guarded `remove --purge`.
 - Deprecate routine use of startup `--profile` flags.
-- Add a daemon-wide operator policy if non-root mutation is required.
 
 ## Validation
 
