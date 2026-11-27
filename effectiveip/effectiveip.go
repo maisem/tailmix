@@ -29,6 +29,7 @@ type Lease struct {
 
 type Allocator struct {
 	pool     netip.Prefix
+	next     netip.Addr
 	leases   map[NodeKey]netip.Addr
 	used     map[netip.Addr]NodeKey
 	reserved map[netip.Addr]bool
@@ -43,6 +44,7 @@ func NewAllocator(pool netip.Prefix, existing []Lease, reserved ...netip.Addr) *
 	pool = pool.Masked()
 	a := &Allocator{
 		pool:     pool,
+		next:     pool.Addr(),
 		leases:   map[NodeKey]netip.Addr{},
 		used:     map[netip.Addr]NodeKey{},
 		reserved: map[netip.Addr]bool{},
@@ -106,10 +108,10 @@ func (a *Allocator) Assign(nodes []Node) (*Plan, error) {
 }
 
 func (a *Allocator) nextSynthetic(key NodeKey) (netip.Addr, error) {
-	for ip := a.pool.Addr(); a.pool.Contains(ip); ip = ip.Next() {
-		if !ip.IsValid() {
-			break
-		}
+	// An Allocator never releases a lease, so lower candidates stay occupied.
+	for a.pool.Contains(a.next) {
+		ip := a.next
+		a.next = ip.Next()
 		if a.reserved[ip] {
 			continue
 		}
