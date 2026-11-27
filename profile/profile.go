@@ -56,6 +56,7 @@ type PeerStatus struct {
 	PublicKey      string
 	Endpoint       string
 	TailscaleIPs   []netip.Addr
+	SSHHostKeys    []string
 	Online         bool
 	LastHandshake  time.Time
 	RxBytes        uint64

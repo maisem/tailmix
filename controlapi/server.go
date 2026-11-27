@@ -62,8 +62,32 @@ type UpdateBackend interface {
 	ApplyUpdate(context.Context) (UpdateStatus, error)
 }
 
+// PeerBackend is optional so existing restricted backends remain compatible.
+// Unlike profile management by name, these reads use stable profile IDs.
+type PeerBackend interface {
+	ListPeers(context.Context, string) (ProfilePeers, error)
+	PeerSSHTarget(context.Context, string, string) (PeerSSHTarget, error)
+}
+
 func Handler(backend Backend) http.Handler {
 	mux := http.NewServeMux()
+	peers, hasPeers := backend.(PeerBackend)
+	mux.HandleFunc("GET /v1/profiles/by-id/{profile}/peers", func(w http.ResponseWriter, r *http.Request) {
+		if !hasPeers {
+			writeResult(w, nil, NewError("unsupported", "peer targets are unavailable"))
+			return
+		}
+		result, err := peers.ListPeers(r.Context(), r.PathValue("profile"))
+		writeResult(w, result, err)
+	})
+	mux.HandleFunc("GET /v1/profiles/by-id/{profile}/peers/{nodeID}/ssh", func(w http.ResponseWriter, r *http.Request) {
+		if !hasPeers {
+			writeResult(w, nil, NewError("unsupported", "peer targets are unavailable"))
+			return
+		}
+		result, err := peers.PeerSSHTarget(r.Context(), r.PathValue("profile"), r.PathValue("nodeID"))
+		writeResult(w, result, err)
+	})
 	updates, hasUpdates := backend.(UpdateBackend)
 	updateUnavailable := func(w http.ResponseWriter) {
 		writeResult(w, nil, NewError("unsupported", "this daemon does not support automatic updates"))

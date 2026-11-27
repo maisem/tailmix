@@ -1202,3 +1202,24 @@ The final validation target is:
 ```text
 go test -race ./...
 ```
+
+## Read-only peer targets
+
+`GET /v1/profiles/by-id/{profileID}/peers` lists currently mapped peers with
+`nodeId`, `dnsName`, `online`, `supportsSSH`, and `effectiveAddresses`. The
+response includes `profileId`. IDs, rather than profile names, scope these
+reads. `supportsSSH` means the peer advertises SSH host keys, not that a
+particular user is authorized to connect.
+
+`GET /v1/profiles/by-id/{profileID}/peers/{nodeID}/ssh` returns only
+`{profileId,nodeId,address,hostKeys}`. The address is an allocated effective
+address verified against the successfully published exact TUN mapping; IPv4
+is preferred when both families are installed. Host keys come from the peer's
+public Tailscale status. No connection is made to discover keys, and there is
+no canonical-address fallback or allocation on read.
+
+Targets are unavailable for disabled, removed, non-running, or unsupported
+profiles, in SOCKS-only mode, after failed reconciliation, or without a
+current peer, advertised keys, and installed mapping. Retained leases alone
+do not make departed peers available. Callers must verify the SSH server
+against the returned advertised keys and fail closed if none match.

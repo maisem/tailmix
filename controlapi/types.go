@@ -120,6 +120,29 @@ type Profiles struct {
 	Profiles []Profile `json:"profiles"`
 }
 
+// ProfilePeers is a read-only view of peers reachable through the host TUN.
+type ProfilePeers struct {
+	ProfileID string `json:"profileId"`
+	Peers     []Peer `json:"peers"`
+}
+
+type Peer struct {
+	NodeID             string       `json:"nodeId"`
+	DNSName            string       `json:"dnsName"`
+	Online             bool         `json:"online"`
+	SupportsSSH        bool         `json:"supportsSSH"`
+	EffectiveAddresses []netip.Addr `json:"effectiveAddresses"`
+}
+
+// PeerSSHTarget contains only an installed effective destination and host keys
+// advertised by the selected peer. It never discovers keys by connecting.
+type PeerSSHTarget struct {
+	ProfileID string     `json:"profileId"`
+	NodeID    string     `json:"nodeId"`
+	Address   netip.Addr `json:"address"`
+	HostKeys  []string   `json:"hostKeys"`
+}
+
 // Status is a daemon-wide snapshot of active profiles and the policy selected
 // from them. Available-but-unselected routes and exit nodes remain available
 // through their dedicated list endpoints.

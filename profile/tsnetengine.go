@@ -219,6 +219,7 @@ func projectTSNetStatus(cfg TSNetConfig, st *ipnstate.Status, prefs ipn.PrefsVie
 			NodeID:         nodeID,
 			DNSName:        normalizeDNSRoute(peer.DNSName),
 			TailscaleIPs:   append([]netip.Addr(nil), peer.TailscaleIPs...),
+			SSHHostKeys:    slices.Clone(peer.SSH_HostKeys),
 			Online:         peer.Online,
 			ExitNode:       peer.ExitNode,
 			ExitNodeOption: peer.ExitNodeOption,
