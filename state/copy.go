@@ -14,6 +14,7 @@ func Clone(st State) State {
 	st.IPRouteBindings = append([]IPRouteBinding(nil), st.IPRouteBindings...)
 	st.DNSRouteBindings = append([]DNSRouteBinding(nil), st.DNSRouteBindings...)
 	st.SearchDomains = append([]string(nil), st.SearchDomains...)
+	st.Operators = append([]string(nil), st.Operators...)
 	if st.ExitNode != nil {
 		exitNode := *st.ExitNode
 		st.ExitNode = &exitNode

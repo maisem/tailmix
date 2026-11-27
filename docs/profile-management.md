@@ -639,10 +639,15 @@ must never edit the state JSON directly.
 
 Local read requests use the normal local socket access policy, so commands such
 as `tailmix status` and the various `list` commands do not require root.
-Mutations require root or an operator. Operators are set with the repeatable
-daemon flag `--operator`: a bare value is a user name, and `uid:N`, `gid:N` and
-`group:NAME` select a user ID, a group ID or a group. Names are resolved when
-the daemon starts; an unknown name stops it. The server checks peer
+Mutations require root or an operator. The operator list is kept in daemon
+state and changed through `/v1/operators`, which only root may change. Each
+entry is a user name, or `uid:N`, `gid:N` or `group:NAME` for a user ID, a
+group ID or a group. Names are checked when an entry is added, and an unknown
+one is rejected. Changes apply to the next connection on the control socket
+and on every profile LocalAPI socket, without a restart. If a stored entry no
+longer resolves when the daemon starts, for example because the user was
+deleted, the daemon logs its position, ignores it and keeps it in state. The
+server checks peer
 credentials rather than relying on filesystem mode alone. On macOS a group
 matches the connecting process's own group list, so a new membership counts
 after the user logs in again; on Linux supplementary groups come from the user
@@ -689,7 +694,17 @@ GET    /v1/dns/search-domains
 PUT    /v1/dns/search-domains
 PATCH  /v1/dns/search-domains
 DELETE /v1/dns/search-domains
+
+GET    /v1/operators
+PUT    /v1/operators
+PATCH  /v1/operators
+DELETE /v1/operators
 ```
+
+The operator endpoints return `{"operators": [...]}`. `PUT` takes
+`{"operators": [...]}`, `PATCH` takes `{"add": [...], "remove": [...]}`, and
+`DELETE` clears the list. Entries keep their spelling and duplicates are
+dropped.
 
 Mutations are serialized by the daemon lifecycle loop. A response is sent only
 after the desired state has been persisted and the corresponding live

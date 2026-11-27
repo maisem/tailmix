@@ -192,6 +192,30 @@ func (c *Client) ClearSearchDomains(ctx context.Context) (SearchDomains, error) 
 	return out, err
 }
 
+func (c *Client) Operators(ctx context.Context) (Operators, error) {
+	var out Operators
+	err := c.do(ctx, http.MethodGet, OperatorsPath, nil, &out)
+	return out, err
+}
+
+func (c *Client) ReplaceOperators(ctx context.Context, operators []string) (Operators, error) {
+	var out Operators
+	err := c.do(ctx, http.MethodPut, OperatorsPath, ReplaceOperatorsRequest{Operators: operators}, &out)
+	return out, err
+}
+
+func (c *Client) PatchOperators(ctx context.Context, request PatchOperatorsRequest) (Operators, error) {
+	var out Operators
+	err := c.do(ctx, http.MethodPatch, OperatorsPath, request, &out)
+	return out, err
+}
+
+func (c *Client) ClearOperators(ctx context.Context) (Operators, error) {
+	var out Operators
+	err := c.do(ctx, http.MethodDelete, OperatorsPath, nil, &out)
+	return out, err
+}
+
 func (c *Client) do(ctx context.Context, method, path string, request, response any) error {
 	var body io.Reader
 	if request != nil {

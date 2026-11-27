@@ -45,6 +45,11 @@ type Backend interface {
 	PatchSearchDomains(context.Context, PatchSearchDomainsRequest) (SearchDomains, error)
 	ReplaceSearchDomains(context.Context, ReplaceSearchDomainsRequest) (SearchDomains, error)
 	ClearSearchDomains(context.Context) (SearchDomains, error)
+
+	Operators(context.Context) (Operators, error)
+	PatchOperators(context.Context, PatchOperatorsRequest) (Operators, error)
+	ReplaceOperators(context.Context, ReplaceOperatorsRequest) (Operators, error)
+	ClearOperators(context.Context) (Operators, error)
 }
 
 // UpdateBackend is implemented by daemons that support self-updates. It is
@@ -283,6 +288,31 @@ func Handler(backend Backend) http.Handler {
 	})
 	mux.HandleFunc("DELETE /v1/dns/search-domains", func(w http.ResponseWriter, r *http.Request) {
 		result, err := backend.ClearSearchDomains(r.Context())
+		writeResult(w, result, err)
+	})
+
+	mux.HandleFunc("GET "+OperatorsPath, func(w http.ResponseWriter, r *http.Request) {
+		result, err := backend.Operators(r.Context())
+		writeResult(w, result, err)
+	})
+	mux.HandleFunc("PUT "+OperatorsPath, func(w http.ResponseWriter, r *http.Request) {
+		var request ReplaceOperatorsRequest
+		if !decodeRequest(w, r, &request) {
+			return
+		}
+		result, err := backend.ReplaceOperators(r.Context(), request)
+		writeResult(w, result, err)
+	})
+	mux.HandleFunc("PATCH "+OperatorsPath, func(w http.ResponseWriter, r *http.Request) {
+		var request PatchOperatorsRequest
+		if !decodeRequest(w, r, &request) {
+			return
+		}
+		result, err := backend.PatchOperators(r.Context(), request)
+		writeResult(w, result, err)
+	})
+	mux.HandleFunc("DELETE "+OperatorsPath, func(w http.ResponseWriter, r *http.Request) {
+		result, err := backend.ClearOperators(r.Context())
 		writeResult(w, result, err)
 	})
 	return mux

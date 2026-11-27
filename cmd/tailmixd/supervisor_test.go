@@ -67,7 +67,7 @@ func newLifecycleTestSupervisor(t *testing.T, st state.State) *supervisor {
 	})
 	s.ctx = ctx
 	s.cancel = cancel
-	s.profileAPIs = newProfileAPIGroup(ctx, dir, nil, io.Discard)
+	s.profileAPIs = newProfileAPIGroup(ctx, dir, &s.operators, io.Discard)
 	s.socksRouter = socksproxy.NewDynamicRouter(router)
 	return s
 }

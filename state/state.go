@@ -34,7 +34,10 @@ type State struct {
 	DNSRouteBindings []DNSRouteBinding `json:"dnsRouteBindings,omitempty"`
 	SearchDomains    []string          `json:"searchDomains,omitempty"`
 	ExitNode         *ExitNode         `json:"exitNode,omitempty"`
-	Updates          UpdateState       `json:"updates,omitempty"`
+	// Operators are the specs of users and groups that may manage tailmixd
+	// without root, in the syntax accepted by operator.Parse.
+	Operators []string    `json:"operators,omitempty"`
+	Updates   UpdateState `json:"updates,omitempty"`
 }
 
 type Profile struct {

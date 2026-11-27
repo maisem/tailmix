@@ -24,37 +24,58 @@ type Set struct {
 func Parse(specs []string) (*Set, error) {
 	s := &Set{uids: map[uint32]bool{}, gids: map[uint32]bool{}}
 	for _, spec := range specs {
-		kind, value, found := strings.Cut(spec, ":")
-		if !found {
-			kind, value = "user", spec
-		}
-		if value == "" {
-			return nil, fmt.Errorf("operator %q: empty value", spec)
-		}
-		var err error
-		switch kind {
-		case "user":
-			var u *user.User
-			if u, err = user.Lookup(value); err == nil {
-				err = addID(s.uids, u.Uid)
-			}
-		case "uid":
-			err = addID(s.uids, value)
-		case "gid":
-			err = addID(s.gids, value)
-		case "group":
-			var g *user.Group
-			if g, err = user.LookupGroup(value); err == nil {
-				err = addID(s.gids, g.Gid)
-			}
-		default:
-			err = errors.New(`want NAME, uid:N, gid:N or group:NAME`)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("operator %q: %w", spec, err)
+		if err := s.add(spec); err != nil {
+			return nil, err
 		}
 	}
 	return s, nil
+}
+
+// ParseValid is like Parse but skips specs that do not resolve, such as a
+// user deleted since it was configured. It returns the indexes of the
+// skipped specs.
+func ParseValid(specs []string) (*Set, []int) {
+	s := &Set{uids: map[uint32]bool{}, gids: map[uint32]bool{}}
+	var skipped []int
+	for i, spec := range specs {
+		if err := s.add(spec); err != nil {
+			skipped = append(skipped, i)
+		}
+	}
+	return s, skipped
+}
+
+func (s *Set) add(spec string) error {
+	kind, value, found := strings.Cut(spec, ":")
+	if !found {
+		kind, value = "user", spec
+	}
+	if value == "" {
+		return fmt.Errorf("operator %q: empty value", spec)
+	}
+	var err error
+	switch kind {
+	case "user":
+		var u *user.User
+		if u, err = user.Lookup(value); err == nil {
+			err = addID(s.uids, u.Uid)
+		}
+	case "uid":
+		err = addID(s.uids, value)
+	case "gid":
+		err = addID(s.gids, value)
+	case "group":
+		var g *user.Group
+		if g, err = user.LookupGroup(value); err == nil {
+			err = addID(s.gids, g.Gid)
+		}
+	default:
+		err = errors.New(`want NAME, uid:N, gid:N or group:NAME`)
+	}
+	if err != nil {
+		return fmt.Errorf("operator %q: %w", spec, err)
+	}
+	return nil
 }
 
 func addID(m map[uint32]bool, id string) error {
@@ -65,9 +86,6 @@ func addID(m map[uint32]bool, id string) error {
 	m[uint32(n)] = true
 	return nil
 }
-
-// Empty reports whether only root is allowed.
-func (s *Set) Empty() bool { return s == nil || len(s.uids)+len(s.gids) == 0 }
 
 // Creds identifies the process on the other end of a Unix socket.
 type Creds struct {

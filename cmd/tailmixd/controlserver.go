@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/maisem/tailmix/controlapi"
 	"github.com/maisem/tailmix/operator"
@@ -27,7 +28,7 @@ type controlServer struct {
 	closeErr  error
 }
 
-func startControlServer(ctx context.Context, socketDir string, operators *operator.Set, backend controlapi.Backend) (*controlServer, error) {
+func startControlServer(ctx context.Context, socketDir string, operators *atomic.Pointer[operator.Set], backend controlapi.Backend) (*controlServer, error) {
 	path := profilesocket.ControlPath(socketDir)
 	listener, err := safesocket.Listen(path)
 	if err != nil {
@@ -76,19 +77,28 @@ func controlConnContext(ctx context.Context, conn net.Conn) context.Context {
 }
 
 // requireOperatorForMutations lets anyone read and only root or a configured
-// operator change anything.
-func requireOperatorForMutations(operators *operator.Set, next http.Handler) http.Handler {
+// operator change anything. Only root may change the operator list, so an
+// operator cannot add others or remove the ones root configured.
+func requireOperatorForMutations(operators *atomic.Pointer[operator.Set], next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			next.ServeHTTP(w, r)
 			return
 		}
 		creds, ok := r.Context().Value(peerCredsContextKey{}).(operator.Creds)
-		if !ok || !operators.Allows(creds) {
+		var denied string
+		switch {
+		case r.URL.Path == controlapi.OperatorsPath:
+			if !ok || creds.UID != 0 {
+				denied = "changing tailmix operators requires root"
+			}
+		case !ok || !operators.Load().Allows(creds):
+			denied = "tailmix management commands require root or an operator"
+		}
+		if denied != "" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(controlapi.NewError(
-				"permission_denied", "tailmix management commands require root or an operator"))
+			_ = json.NewEncoder(w).Encode(controlapi.NewError("permission_denied", "%s", denied))
 			return
 		}
 		next.ServeHTTP(w, r)

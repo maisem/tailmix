@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/maisem/tailmix/operator"
 	"tailscale.com/ipn/ipnauth"
@@ -19,7 +20,8 @@ import (
 // user in the profile's OperatorUser pref, which cannot express several users
 // or groups. Connections from a non-root tailmix operator are served by a
 // LocalAPI handler with full access; all other connections, including root,
-// go to ipnserver unchanged through others.
+// go to ipnserver unchanged through others. The operator set is read for each
+// connection, so changes apply to the next connection.
 type operatorSplit struct {
 	raw       net.Listener
 	others    *connQueue
@@ -28,7 +30,7 @@ type operatorSplit struct {
 	closeOnce sync.Once
 }
 
-func splitOperators(raw net.Listener, ops *operator.Set, backend *ipnlocal.LocalBackend, logf logger.Logf) *operatorSplit {
+func splitOperators(raw net.Listener, ops *atomic.Pointer[operator.Set], backend *ipnlocal.LocalBackend, logf logger.Logf) *operatorSplit {
 	handler := localapi.NewHandler(localapi.HandlerConfig{
 		Actor:    ipnauth.Self,
 		Backend:  backend,
@@ -52,7 +54,7 @@ func splitOperators(raw net.Listener, ops *operator.Set, backend *ipnlocal.Local
 				return
 			}
 			creds, err := operator.PeerCreds(conn)
-			if err == nil && creds.UID != 0 && ops.Allows(creds) {
+			if err == nil && creds.UID != 0 && ops.Load().Allows(creds) {
 				s.operators.push(conn)
 			} else {
 				s.others.push(conn)

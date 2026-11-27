@@ -10,7 +10,8 @@ func (s State) Equal(other State) bool {
 		s.NATIP == other.NATIP && s.NATIPv6 == other.NATIPv6 && s.DNSIP == other.DNSIP && s.Updates == other.Updates &&
 		equalExit(s.ExitNode, other.ExitNode) && slices.EqualFunc(s.Profiles, other.Profiles, equalProfile) &&
 		slices.Equal(s.Leases, other.Leases) && slices.Equal(s.IPRouteBindings, other.IPRouteBindings) &&
-		slices.Equal(s.DNSRouteBindings, other.DNSRouteBindings) && slices.Equal(s.SearchDomains, other.SearchDomains)
+		slices.Equal(s.DNSRouteBindings, other.DNSRouteBindings) && slices.Equal(s.SearchDomains, other.SearchDomains) &&
+		slices.Equal(s.Operators, other.Operators)
 }
 
 func equalExit(a, b *ExitNode) bool {

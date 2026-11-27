@@ -337,6 +337,25 @@ type ReplaceSearchDomainsRequest struct {
 	Desired []string `json:"desired"`
 }
 
+// OperatorsPath is the control API endpoint for the operator list. Changing
+// it requires root.
+const OperatorsPath = "/v1/operators"
+
+// Operators lists the users and groups that may manage tailmixd without
+// root. Each spec is a user name, uid:N, gid:N or group:NAME.
+type Operators struct {
+	Operators []string `json:"operators"`
+}
+
+type PatchOperatorsRequest struct {
+	Add    []string `json:"add,omitempty"`
+	Remove []string `json:"remove,omitempty"`
+}
+
+type ReplaceOperatorsRequest struct {
+	Operators []string `json:"operators"`
+}
+
 func NewError(code, format string, args ...any) *Error {
 	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
 }
