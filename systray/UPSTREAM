@@ -1,0 +1,4 @@
+repository https://github.com/tailscale/tailscale
+commit 7e9999a533f50c39f18919e1879bc48cd963036c
+module tailscale.com v1.106.3
+path client/systray

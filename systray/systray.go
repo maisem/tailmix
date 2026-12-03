@@ -64,7 +64,7 @@ func (menu *Menu) Run(client *local.Client) {
 	go func() {
 		select {
 		case <-interrupt:
-			systray.Quit()
+			menu.stop()
 		case <-menu.bgCtx.Done():
 		}
 	}()
@@ -73,14 +73,59 @@ func (menu *Menu) Run(client *local.Client) {
 
 	// set initial title, which is used by the systray package as the ID of the StatusNotifierItem.
 	// This value will get overwritten later as the client status changes.
-	// This must be called before systray.Run.
-	systray.SetTitle("tailscale")
+	// This must be called before the item is exported.
+	systray.SetTitle(menu.itemID())
+	setAppIcon(disconnected)
 
-	systray.Run(menu.onReady, menu.onExit)
+	// systray.Run starts onReady concurrently with exporting the item to
+	// D-Bus, and the exported properties are a snapshot of the icon and
+	// title taken partway through. An icon or title that onReady sets after
+	// that snapshot but before the export finishes is lost, and the tray
+	// shows it only after the next state change. Hold onReady until the
+	// export finishes, so every update reaches the tray host. onReady still
+	// runs through the systray package, which answers the tray host's first
+	// menu layout request only after onReady returns.
+	exported := make(chan struct{})
+	start, end := systray.RunWithExternalLoop(func() {
+		<-exported
+		menu.onReady()
+	}, menu.onExit)
+	start()
+	close(exported)
+	<-menu.quitCh
+	end()
+}
+
+// stop makes Run return.
+func (menu *Menu) stop() {
+	menu.quitOnce.Do(func() { close(menu.quitCh) })
+}
+
+// itemID returns the StatusNotifierItem ID, which tray hosts use to tell
+// items apart and to remember per-item settings.
+func (menu *Menu) itemID() string {
+	if menu.Label == "" {
+		return "tailscale"
+	}
+	return "tailscale-" + menu.Label
+}
+
+// setTooltip sets the tooltip text for the systray icon, prefixed with the
+// menu's Label, if any.
+func (menu *Menu) setTooltip(text string) {
+	if menu.Label != "" {
+		text = "Tailscale · " + menu.Label + ": " + text
+	}
+	setTooltip(text)
 }
 
 // Menu represents the systray menu, its items, and the current Tailscale state.
 type Menu struct {
+	// Label, if non-empty, names this menu among several on one desktop,
+	// such as one per tailmix profile. It prefixes the tooltip and makes the
+	// StatusNotifierItem ID unique. It must be set before Run.
+	Label string
+
 	mu sync.Mutex // protects the entire Menu
 
 	lc          *local.Client
@@ -111,6 +156,9 @@ type Menu struct {
 
 	eventCancel context.CancelFunc // cancel eventLoop
 
+	quitCh   chan struct{} // closed to stop Run
+	quitOnce sync.Once
+
 	notificationIcon *os.File // icon used for desktop notifications
 }
 
@@ -121,6 +169,7 @@ func (menu *Menu) init() {
 	}
 
 	menu.rebuildCh = make(chan struct{}, 1)
+	menu.quitCh = make(chan struct{})
 	menu.accountsCh = make(chan ipn.ProfileID)
 	menu.exitNodeCh = make(chan tailcfg.StableNodeID)
 
@@ -260,14 +309,14 @@ func (menu *Menu) rebuild() {
 	case ipn.Running.String():
 		if menu.status.ExitNodeStatus != nil && !menu.status.ExitNodeStatus.ID.IsZero() {
 			if menu.status.ExitNodeStatus.Online {
-				setTooltip("Using exit node")
+				menu.setTooltip("Using exit node")
 				setAppIcon(exitNodeOnline)
 			} else {
-				setTooltip("Exit node offline")
+				menu.setTooltip("Exit node offline")
 				setAppIcon(exitNodeOffline)
 			}
 		} else {
-			setTooltip(fmt.Sprintf("Connected to %s", menu.status.CurrentTailnet.Name))
+			menu.setTooltip(fmt.Sprintf("Connected to %s", menu.status.CurrentTailnet.Name))
 			setAppIcon(connected)
 		}
 		menu.connect.SetTitle("Connected")
@@ -275,10 +324,10 @@ func (menu *Menu) rebuild() {
 		menu.disconnect.Show()
 		menu.disconnect.Enable()
 	case ipn.Starting.String():
-		setTooltip("Connecting")
+		menu.setTooltip("Connecting")
 		setAppIcon(loading)
 	default:
-		setTooltip("Disconnected")
+		menu.setTooltip("Disconnected")
 		setAppIcon(disconnected)
 	}
 
@@ -494,7 +543,7 @@ func (menu *Menu) eventLoop(ctx context.Context) {
 			}
 
 		case <-menu.quit.ClickedCh:
-			systray.Quit()
+			menu.stop()
 		}
 	}
 }

@@ -7,8 +7,10 @@ package systray
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
 	"net"
 	"net/http"
 	"net/netip"
@@ -25,6 +27,7 @@ import (
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
+	"tailscale.com/tailcfg/nodecap"
 	"tailscale.com/types/key"
 	"tailscale.com/util/cibuild"
 )
@@ -122,7 +125,7 @@ func startFakeLocalAPI(t *testing.T) string {
 		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")},
 		Online:       true,
 		CapMap: tailcfg.NodeCapMap{
-			tailcfg.NodeAttrSuggestExitNodeUI: nil,
+			nodecap.SuggestExitNodeUI: nil,
 		},
 	}
 	exitNode := &ipnstate.PeerStatus{
@@ -217,7 +220,7 @@ func TestRun(t *testing.T) {
 	sock := startFakeLocalAPI(t)
 
 	// Run the tray in this process to inspect its initial menu.
-	menu := new(Menu)
+	menu := &Menu{Label: "work"}
 	go menu.Run(&local.Client{Socket: sock, UseSocketOnly: true})
 
 	select {
@@ -230,6 +233,65 @@ func TestRun(t *testing.T) {
 	waitForMenuLayout(t, busAddr, os.Getpid(),
 		"Connected", "This Device: self-host (100.64.0.1)", "Exit Nodes", "Recommended: exit1", "Quit",
 	)
+
+	// The item must show the running state without a further state change:
+	// the fake LocalAPI never sends one.
+	conn, err := dbus.Connect(busAddr)
+	if err != nil {
+		t.Fatalf("connecting to session bus: %v", err)
+	}
+	defer conn.Close()
+	item := conn.Object(fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", os.Getpid()), "/StatusNotifierItem")
+	if got, want := itemProperty[string](t, item, "Id"), "tailscale-work"; got != want {
+		t.Errorf("Id = %q, want %q", got, want)
+	}
+	wantTitle := "Tailscale · work: Connected to example.com"
+	wantIcon := iconPixels(t, connected)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		title := itemProperty[string](t, item, "Title")
+		icon := itemProperty[[][]any](t, item, "IconPixmap")
+		gotIcon := len(icon) == 1 && len(icon[0]) == 3 && bytes.Equal(icon[0][2].([]byte), wantIcon)
+		if title == wantTitle && gotIcon {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Title = %q (want %q), connected icon shown = %v", title, wantTitle, gotIcon)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// itemProperty returns a StatusNotifierItem property of item.
+func itemProperty[T any](t *testing.T, item dbus.BusObject, name string) T {
+	t.Helper()
+	v, err := item.GetProperty("org.kde.StatusNotifierItem." + name)
+	if err != nil {
+		t.Fatalf("getting %s property: %v", name, err)
+	}
+	var out T
+	if err := dbus.Store([]any{v.Value()}, &out); err != nil {
+		t.Fatalf("%s property is %T: %v", name, v.Value(), err)
+	}
+	return out
+}
+
+// iconPixels returns logo's pixels in the ARGB32 form that the
+// StatusNotifierItem IconPixmap property carries.
+func iconPixels(t *testing.T, logo tsLogo) []byte {
+	t.Helper()
+	img, _, err := image.Decode(logo.render())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pix []byte
+	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
+		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
+			r, g, b, a := img.At(x, y).RGBA()
+			pix = append(pix, byte(a), byte(r), byte(g), byte(b))
+		}
+	}
+	return pix
 }
 
 // waitForMenuLayout finds the tray's menu on the given session bus and
