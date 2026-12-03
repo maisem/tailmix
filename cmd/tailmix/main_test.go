@@ -422,6 +422,24 @@ func TestTSLeavesUpstreamProfileArgumentsUntouched(t *testing.T) {
 	}
 }
 
+func TestTSSystrayRunsProfileSystray(t *testing.T) {
+	client := &fakeManagementClient{profile: controlapi.Profile{ID: "p_work", Name: "work", LocalAPISocket: "/tmp/work.sock"}}
+	deps := testDependencies(client, io.Discard, io.Discard, func(_ context.Context, args []string) error {
+		t.Fatalf("upstream CLI ran with %q", args)
+		return nil
+	})
+	var gotSocket, gotProfile string
+	var gotArgs []string
+	deps.runSystray = func(_ context.Context, socketPath, profileName string, args []string, _ dependencies) error {
+		gotSocket, gotProfile, gotArgs = socketPath, profileName, slices.Clone(args)
+		return nil
+	}
+	code := runWithDependencies(context.Background(), []string{"ts", "-p", "work", "systray", "--theme=light"}, deps)
+	if code != 0 || gotSocket != "/tmp/work.sock" || gotProfile != "work" || !slices.Equal(gotArgs, []string{"--theme=light"}) {
+		t.Fatalf("exit = %d, systray socket = %q, profile = %q, args = %q", code, gotSocket, gotProfile, gotArgs)
+	}
+}
+
 func TestShortProfileOption(t *testing.T) {
 	tests := []struct {
 		name       string
