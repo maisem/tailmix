@@ -27,6 +27,10 @@ import (
 
 type cliRunner func(context.Context, []string) error
 
+// systrayRunner runs the systray app for the profile named profileName,
+// whose LocalAPI listens on socketPath. args follow "systray".
+type systrayRunner func(ctx context.Context, socketPath, profileName string, args []string, deps dependencies) error
+
 type managementClient interface {
 	Version(context.Context) (tailmixversion.Meta, error)
 	Status(context.Context) (controlapi.Status, error)
@@ -62,12 +66,13 @@ type usageError struct {
 func (e usageError) Error() string { return e.message }
 
 type dependencies struct {
-	stdin     io.Reader
-	stdout    io.Writer
-	stderr    io.Writer
-	runCLI    cliRunner
-	newClient func(string) managementClient
-	version   string
+	stdin      io.Reader
+	stdout     io.Writer
+	stderr     io.Writer
+	runCLI     cliRunner
+	runSystray systrayRunner // nil runs the upstream systray command
+	newClient  func(string) managementClient
+	version    string
 }
 
 func main() {
@@ -78,10 +83,11 @@ func main() {
 
 func runWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, runCLI cliRunner) int {
 	return runWithDependencies(ctx, args, dependencies{
-		stdin:  stdin,
-		stdout: stdout,
-		stderr: stderr,
-		runCLI: runCLI,
+		stdin:      stdin,
+		stdout:     stdout,
+		stderr:     stderr,
+		runCLI:     runCLI,
+		runSystray: runProfileSystray,
 		newClient: func(socketDir string) managementClient {
 			return controlapi.NewClient(socketDir)
 		},
@@ -957,6 +963,9 @@ func runTailscale(ctx context.Context, client managementClient, socketDir string
 	socketPath, err := profileLocalAPISocket(socketDir, selected)
 	if err != nil {
 		return err
+	}
+	if rest[0] == "systray" && deps.runSystray != nil {
+		return deps.runSystray(ctx, socketPath, selected.Name, rest[1:], deps)
 	}
 	cliArgs := append([]string{"--socket=" + socketPath}, rest...)
 	oldStdout, oldStderr := cli.Stdout, cli.Stderr
