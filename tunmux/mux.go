@@ -198,17 +198,35 @@ func (m *Mux) startProfileWorkerLocked(profileID string, profileTun *ChanTUN) {
 	})
 }
 
+// runHostToProfiles reads every queue of the host TUN. The kernel spreads
+// outbound flows across a multi-queue TUN, so a queue left unread silently
+// drops the flows hashed to it. It returns after the first queue fails, or
+// once every queue has stopped cleanly.
 func (m *Mux) runHostToProfiles(ctx context.Context) error {
 	mtu, err := m.host.MTU()
 	if err != nil {
 		return fmt.Errorf("read host TUN MTU: %w", err)
 	}
+	queues := tun.QueuesOf(m.host)
+	errs := make(chan error, len(queues))
+	for _, q := range queues {
+		go func() { errs <- m.runHostQueue(ctx, q, mtu) }()
+	}
+	for range queues {
+		if err := <-errs; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Mux) runHostQueue(ctx context.Context, q tun.Queue, mtu int) error {
 	batchSize := max(1, m.host.BatchSize())
 	slab := make([]byte, batchSize*(mtu+tun.ReadPacketSpacing)+tun.ReadPacketSpacing)
 	packets := make([]tun.ReadPacket, batchSize)
 
 	for {
-		n, readErr := m.host.Read(slab, packets)
+		n, readErr := q.Read(slab, packets)
 		for _, readPacket := range packets[:n] {
 			packet := m.pool.copy(slab[readPacket.Offset : readPacket.Offset+readPacket.Size])
 			pkt := packet.Bytes()

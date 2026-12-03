@@ -133,6 +133,33 @@ func TestMuxRoutesOutboundPacketToSelectedProfileTun(t *testing.T) {
 	}
 }
 
+func TestMuxReadsEveryHostQueue(t *testing.T) {
+	hostNAT := netip.MustParseAddr("10.250.0.10")
+	effectivePeer := netip.MustParseAddr("100.127.0.1")
+	table := packetmap.Table{
+		Destinations: new(bart.Table[packetmap.Destination]),
+		Sources: map[packetmap.SourceKey]packetmap.Source{
+			{ProfileID: "work"}: {HostIP: hostNAT, CanonicalIP: netip.MustParseAddr("100.65.0.10")},
+		},
+	}
+	table.Destinations.Insert(netip.PrefixFrom(effectivePeer, 32), packetmap.Destination{ProfileID: "work", CanonicalIP: netip.MustParseAddr("100.64.0.1")})
+	// The kernel hashes each flow to one queue; this one lands on the second.
+	first, second := newBatchTestTUN(1), newBatchTestTUN(1)
+	second.reads <- [][]byte{testUDP(hostNAT, effectivePeer)}
+	host := &multiQueueTestTUN{batchTestTUN: first, rest: []tun.Queue{second}}
+	work := NewChanTUN("work")
+	mux := NewMux(host, map[string]*ChanTUN{"work": work}, packetmap.New(table), nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go mux.Run(ctx, host)
+	select {
+	case owned := <-work.outbound:
+		owned.Release()
+	case <-time.After(time.Second):
+		t.Fatal("packet read from the second host queue was not routed")
+	}
+}
+
 func TestMuxRoutesInboundPacketToHostTun(t *testing.T) {
 	host := NewChanTUN("host")
 	work := NewChanTUN("work")
@@ -524,4 +551,18 @@ func (t *batchTestTUN) Write(bufs [][]byte, offset int) (int, error) {
 		return min(1, len(bufs)), t.writeErr
 	}
 	return len(bufs), nil
+}
+
+// multiQueueTestTUN is a host TUN whose first queue is the embedded device.
+type multiQueueTestTUN struct {
+	*batchTestTUN
+	rest []tun.Queue
+}
+
+func (t *multiQueueTestTUN) Queues() []tun.Queue {
+	return append([]tun.Queue{t.batchTestTUN}, t.rest...)
+}
+
+func (t *multiQueueTestTUN) WriteTo(_ int, bufs [][]byte, offset int) (int, error) {
+	return t.Write(bufs, offset)
 }
