@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const headscale = "ghcr.io/juanfont/headscale:0.29.5@sha256:780ed2f9e85719a2211277433f2c8afb45105d0d25031949a6848a485f9e216d"
+const headscale = "ghcr.io/juanfont/headscale:0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0"
 
 var roles = []string{"control", "peer", "client"}
 
