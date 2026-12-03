@@ -61,13 +61,13 @@ func TestMuxDroppedOutboundPacketsExtendDormantLeases(t *testing.T) {
 			host := newBatchTestTUN(1)
 			host.reads <- [][]byte{testUDP(hostIP, effective)}
 			close(host.reads)
-			work := NewChanTUN("work")
+			work := NewChanTUN("work", 1)
 			mux := NewMux(host, map[string]*ChanTUN{"work": work}, packetmap.New(table), nil)
 			mux.SetActivityTracker(tracker)
 			if err := mux.runHostToProfiles(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if len(work.outbound) != 0 {
+			if len(work.outbound[0]) != 0 {
 				t.Fatal("dormant target was routed")
 			}
 			got := tracker.Retain([]effectiveip.Lease{lease}, nil, observable, absentSince.Add(effectiveip.LeaseRetention))
@@ -80,7 +80,7 @@ func TestMuxDroppedOutboundPacketsExtendDormantLeases(t *testing.T) {
 
 func injectTestOutbound(t *testing.T, tun *ChanTUN, pkt []byte) {
 	t.Helper()
-	if err := tun.InjectOutbound(pkt); err != nil {
+	if err := tun.InjectOutbound(0, pkt); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -102,8 +102,8 @@ func takeTestPacket(packet Packet) []byte {
 }
 
 func TestMuxRoutesOutboundPacketToSelectedProfileTun(t *testing.T) {
-	host := NewChanTUN("host")
-	work := NewChanTUN("work")
+	host := NewChanTUN("host", 1)
+	work := NewChanTUN("work", 1)
 	hostNAT := netip.MustParseAddr("10.250.0.10")
 	effectivePeer := netip.MustParseAddr("100.127.0.1")
 	canonicalSelf := netip.MustParseAddr("100.65.0.10")
@@ -121,7 +121,7 @@ func TestMuxRoutesOutboundPacketToSelectedProfileTun(t *testing.T) {
 	go mux.Run(ctx, host)
 	injectTestOutbound(t, host, testUDP(hostNAT, effectivePeer))
 	select {
-	case owned := <-work.outbound:
+	case owned := <-work.outbound[0]:
 		got := takeTestPacket(owned)
 		var p packet.Parsed
 		p.Decode(got)
@@ -133,7 +133,7 @@ func TestMuxRoutesOutboundPacketToSelectedProfileTun(t *testing.T) {
 	}
 }
 
-func TestMuxReadsEveryHostQueue(t *testing.T) {
+func TestMuxKeepsHostQueuesApartInProfileTUN(t *testing.T) {
 	hostNAT := netip.MustParseAddr("10.250.0.10")
 	effectivePeer := netip.MustParseAddr("100.127.0.1")
 	table := packetmap.Table{
@@ -147,22 +147,33 @@ func TestMuxReadsEveryHostQueue(t *testing.T) {
 	first, second := newBatchTestTUN(1), newBatchTestTUN(1)
 	second.reads <- [][]byte{testUDP(hostNAT, effectivePeer)}
 	host := &multiQueueTestTUN{batchTestTUN: first, rest: []tun.Queue{second}}
-	work := NewChanTUN("work")
+	work := NewChanTUN("work", 2)
+	t.Cleanup(func() { work.Close() })
 	mux := NewMux(host, map[string]*ChanTUN{"work": work}, packetmap.New(table), nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go mux.Run(ctx, host)
+
+	// The profile engine reads the packet from the profile queue matching
+	// the host queue, in parallel with the first queue.
+	read := make(chan int, 1)
+	go func() {
+		n, _ := work.Queues()[1].Read(make([]byte, 4096), make([]tun.ReadPacket, 1))
+		read <- n
+	}()
 	select {
-	case owned := <-work.outbound:
-		owned.Release()
+	case n := <-read:
+		if n != 1 {
+			t.Fatalf("second profile queue read %d packets, want 1", n)
+		}
 	case <-time.After(time.Second):
-		t.Fatal("packet read from the second host queue was not routed")
+		t.Fatal("packet read from the second host queue did not reach the second profile queue")
 	}
 }
 
 func TestMuxRoutesInboundPacketToHostTun(t *testing.T) {
-	host := NewChanTUN("host")
-	work := NewChanTUN("work")
+	host := NewChanTUN("host", 1)
+	work := NewChanTUN("work", 1)
 	hostNAT := netip.MustParseAddr("10.250.0.10")
 	effectivePeer := netip.MustParseAddr("100.127.0.1")
 	canonicalSelf := netip.MustParseAddr("100.65.0.10")
@@ -212,8 +223,8 @@ func (h *testLocalHandler) Outbound() <-chan []byte { return h.outbound }
 func (h *testLocalHandler) Err() error              { return nil }
 
 func TestMuxTerminatesLocalServicePackets(t *testing.T) {
-	host := NewChanTUN("host")
-	work := NewChanTUN("work")
+	host := NewChanTUN("host", 1)
+	work := NewChanTUN("work", 1)
 	serviceIP := netip.MustParseAddr("100.100.100.100")
 	clientIP := netip.MustParseAddr("100.127.0.10")
 	handler := &testLocalHandler{
@@ -234,7 +245,7 @@ func TestMuxTerminatesLocalServicePackets(t *testing.T) {
 		if string(got) != string(query) {
 			t.Fatalf("local handler packet differs from query")
 		}
-	case owned := <-work.outbound:
+	case owned := <-work.outbound[0]:
 		got := takeTestPacket(owned)
 		t.Fatalf("local service packet unexpectedly reached profile: %x", got)
 	case <-time.After(time.Second):
@@ -257,7 +268,7 @@ func TestMuxTerminatesLocalServicePackets(t *testing.T) {
 }
 
 func TestMuxAddsAndRemovesProfilesWithoutStopping(t *testing.T) {
-	host := NewChanTUN("host")
+	host := NewChanTUN("host", 1)
 	hostNAT := netip.MustParseAddr("10.250.0.10")
 	destination := netip.MustParseAddr("10.20.1.2")
 	source := netip.MustParseAddr("100.65.0.10")
@@ -278,13 +289,13 @@ func TestMuxAddsAndRemovesProfilesWithoutStopping(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- mux.Run(ctx, host) }()
 
-	work := NewChanTUN("work")
+	work := NewChanTUN("work", 1)
 	if err := mux.AddProfile("work", work); err != nil {
 		t.Fatal(err)
 	}
 	injectTestOutbound(t, host, testUDP(hostNAT, destination))
 	select {
-	case owned := <-work.outbound:
+	case owned := <-work.outbound[0]:
 		owned.Release()
 	case <-time.After(time.Second):
 		t.Fatal("dynamically added profile did not receive a packet")
@@ -296,14 +307,14 @@ func TestMuxAddsAndRemovesProfilesWithoutStopping(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	home := NewChanTUN("home")
+	home := NewChanTUN("home", 1)
 	mux.SetMapper(packetmap.New(routeTable("home")))
 	if err := mux.AddProfile("home", home); err != nil {
 		t.Fatal(err)
 	}
 	injectTestOutbound(t, host, testUDP(hostNAT, destination))
 	select {
-	case owned := <-home.outbound:
+	case owned := <-home.outbound[0]:
 		owned.Release()
 	case <-time.After(time.Second):
 		t.Fatal("replacement profile did not receive a packet")
@@ -324,8 +335,8 @@ func TestMuxBatchesHostPacketsAcrossProfiles(t *testing.T) {
 		testUDP(hostNAT, workEffectivePeer),
 	}
 	close(host.reads)
-	work := NewChanTUN("work")
-	home := NewChanTUN("home")
+	work := NewChanTUN("work", 1)
+	home := NewChanTUN("home", 1)
 	table := packetmap.Table{
 		Destinations: new(bart.Table[packetmap.Destination]),
 		Sources: map[packetmap.SourceKey]packetmap.Source{
@@ -339,14 +350,14 @@ func TestMuxBatchesHostPacketsAcrossProfiles(t *testing.T) {
 	if err := mux.runHostToProfiles(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(work.outbound); got != 2 {
+	if got := len(work.outbound[0]); got != 2 {
 		t.Fatalf("work outbound queue length = %d, want 2", got)
 	}
-	if got := len(home.outbound); got != 1 {
+	if got := len(home.outbound[0]); got != 1 {
 		t.Fatalf("home outbound queue length = %d, want 1", got)
 	}
 	for i := range 2 {
-		owned := <-work.outbound
+		owned := <-work.outbound[0]
 		var parsed packet.Parsed
 		parsed.Decode(owned.Bytes())
 		owned.Release()
@@ -354,7 +365,7 @@ func TestMuxBatchesHostPacketsAcrossProfiles(t *testing.T) {
 			t.Fatalf("work packet %d destination = %v, want %v", i, parsed.Dst.Addr(), workCanonicalPeer)
 		}
 	}
-	owned := <-home.outbound
+	owned := <-home.outbound[0]
 	var parsed packet.Parsed
 	parsed.Decode(owned.Bytes())
 	owned.Release()
@@ -378,7 +389,7 @@ func TestMuxProcessesHostPacketsReturnedWithReadError(t *testing.T) {
 			host.reads <- [][]byte{testUDP(hostNAT, effectivePeer), testUDP(hostNAT, effectivePeer)}
 			host.readErr = readErr
 			close(host.reads)
-			work := NewChanTUN("work")
+			work := NewChanTUN("work", 1)
 			table := packetmap.Table{
 				Destinations: new(bart.Table[packetmap.Destination]),
 				Sources: map[packetmap.SourceKey]packetmap.Source{
@@ -390,11 +401,11 @@ func TestMuxProcessesHostPacketsReturnedWithReadError(t *testing.T) {
 			if err := mux.runHostToProfiles(context.Background()); !errors.Is(err, wantErr) {
 				t.Fatalf("runHostToProfiles error = %v, want %v", err, wantErr)
 			}
-			if got := len(work.outbound); got != 2 {
+			if got := len(work.outbound[0]); got != 2 {
 				t.Fatalf("profile outbound queue length = %d, want 2", got)
 			}
 			for range 2 {
-				owned := <-work.outbound
+				owned := <-work.outbound[0]
 				owned.Release()
 			}
 		})
@@ -410,7 +421,7 @@ func TestMuxBatchesAndCompactsProfilePacketsToHost(t *testing.T) {
 	inbound.Insert(netip.PrefixFrom(canonicalPeer, 32), effectivePeer)
 	host := newBatchTestTUN(4)
 	host.writeErr = errBatchTestStop
-	work := NewChanTUN("work")
+	work := NewChanTUN("work", 1)
 	mux := NewMux(host, map[string]*ChanTUN{"work": work}, packetmap.New(packetmap.Table{
 		InboundPeers: map[string]*bart.Table[netip.Addr]{"work": inbound},
 		Sources: map[packetmap.SourceKey]packetmap.Source{

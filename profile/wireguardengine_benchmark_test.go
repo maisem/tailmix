@@ -113,7 +113,7 @@ func benchmarkWireGuardSteadyState(b *testing.B, fixture *wireGuardBenchmarkFixt
 	for completed := 0; completed < b.N; {
 		batchSize := min(wireGuardBenchmarkWindow, b.N-completed)
 		for i := range batchSize {
-			if err := fixture.source.InjectOutbound(packets[i]); err != nil {
+			if err := fixture.source.InjectOutbound(0, packets[i]); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -163,7 +163,7 @@ func benchmarkWireGuardOfferedLoad(b *testing.B, fixture *wireGuardBenchmarkFixt
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := range b.N {
-		if fixture.source.TryInjectOutbound(packets[i%len(packets)]) {
+		if fixture.source.TryInjectOutbound(0, packets[i%len(packets)]) {
 			accepted++
 		} else {
 			backpressure++
@@ -195,7 +195,7 @@ func benchmarkWireGuardOfferedLoad(b *testing.B, fixture *wireGuardBenchmarkFixt
 func newWireGuardEngineBenchmarkFixture(tb testing.TB) *wireGuardBenchmarkFixture {
 	tb.Helper()
 	fabric := newWGTestFabric()
-	nodes := newWireGuardBenchmarkNodes(tb, fabric)
+	nodes := newWireGuardBenchmarkNodes(tb, fabric, 1)
 	startWireGuardBenchmarkEngines(tb, nodes[:])
 	fixture := &wireGuardBenchmarkFixture{
 		source:              nodes[0].profileTUN,
@@ -211,14 +211,14 @@ func newWireGuardEngineBenchmarkFixture(tb testing.TB) *wireGuardBenchmarkFixtur
 func newWireGuardTailmixBenchmarkFixture(tb testing.TB) *wireGuardBenchmarkFixture {
 	tb.Helper()
 	fabric := newWGTestFabric()
-	nodes := newWireGuardBenchmarkNodes(tb, fabric)
+	nodes := newWireGuardBenchmarkNodes(tb, fabric, 1)
 	startWireGuardBenchmarkEngines(tb, nodes[:])
 
 	ctx, cancel := context.WithCancel(context.Background())
 	hostTUNs := make([]*tunmux.ChanTUN, len(nodes))
 	muxDone := make([]<-chan error, len(nodes))
 	for i := range nodes {
-		hostTUNs[i] = tunmux.NewChanTUN("wireguard-benchmark-host")
+		hostTUNs[i] = tunmux.NewChanTUN("wireguard-benchmark-host", 1)
 		mapper := wireGuardBenchmarkMapper(nodes[i], nodes[1-i])
 		mux := tunmux.NewMux(hostTUNs[i], map[string]*tunmux.ChanTUN{
 			nodes[i].profileID: nodes[i].profileTUN,
@@ -254,7 +254,9 @@ type wireGuardBenchmarkNode struct {
 	config          wireguardcfg.Config
 }
 
-func newWireGuardBenchmarkNodes(tb testing.TB, fabric *wgTestFabric) [2]wireGuardBenchmarkNode {
+// newWireGuardBenchmarkNodes returns two peered WireGuard engines whose
+// profile TUNs have the given number of queues.
+func newWireGuardBenchmarkNodes(tb testing.TB, fabric *wgTestFabric, queues int) [2]wireGuardBenchmarkNode {
 	tb.Helper()
 	nodes := [2]wireGuardBenchmarkNode{
 		{
@@ -283,7 +285,7 @@ func newWireGuardBenchmarkNodes(tb testing.TB, fabric *wgTestFabric) [2]wireGuar
 		}
 		nodes[i].privateKey = privateKey
 		nodes[i].publicKey = publicKey
-		nodes[i].profileTUN = tunmux.NewChanTUN(nodes[i].profileID)
+		nodes[i].profileTUN = tunmux.NewChanTUN(nodes[i].profileID, queues)
 	}
 	for i := range nodes {
 		peer := nodes[1-i]
@@ -373,7 +375,7 @@ func (f *wireGuardBenchmarkFixture) registerCleanup(tb testing.TB, hostTUNs []*t
 func (f *wireGuardBenchmarkFixture) establishSession(tb testing.TB, packetSize int) {
 	tb.Helper()
 	packet := wireGuardBenchmarkPacket(f.sourceIP, f.destinationIP, packetSize, 0)
-	if err := f.source.InjectOutbound(packet); err != nil {
+	if err := f.source.InjectOutbound(0, packet); err != nil {
 		tb.Fatalf("inject WireGuard warmup packet: %v", err)
 	}
 	select {
@@ -400,7 +402,7 @@ func (f *wireGuardBenchmarkFixture) verifyWindow(tb testing.TB, packetSize int) 
 		tb.Fatal(err)
 	}
 	for _, packet := range packets {
-		if err := f.source.InjectOutbound(packet); err != nil {
+		if err := f.source.InjectOutbound(0, packet); err != nil {
 			tb.Fatalf("inject WireGuard correctness packet: %v", err)
 		}
 	}

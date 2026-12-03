@@ -198,9 +198,17 @@ func (m *Mux) startProfileWorkerLocked(profileID string, profileTun *ChanTUN) {
 	})
 }
 
+// HostQueues returns the number of host TUN queues. A profile TUN with as
+// many queues gives each host queue its own profile queue.
+func (m *Mux) HostQueues() int {
+	return len(tun.QueuesOf(m.host))
+}
+
 // runHostToProfiles reads every queue of the host TUN. The kernel spreads
 // outbound flows across a multi-queue TUN, so a queue left unread silently
-// drops the flows hashed to it. It returns after the first queue fails, or
+// drops the flows hashed to it. Packets read from host queue i go to profile
+// queue i, so the profile engine reads them in parallel and each flow keeps
+// the order the kernel gave it. It returns after the first queue fails, or
 // once every queue has stopped cleanly.
 func (m *Mux) runHostToProfiles(ctx context.Context) error {
 	mtu, err := m.host.MTU()
@@ -209,8 +217,8 @@ func (m *Mux) runHostToProfiles(ctx context.Context) error {
 	}
 	queues := tun.QueuesOf(m.host)
 	errs := make(chan error, len(queues))
-	for _, q := range queues {
-		go func() { errs <- m.runHostQueue(ctx, q, mtu) }()
+	for i, q := range queues {
+		go func() { errs <- m.runHostQueue(ctx, i, q, mtu) }()
 	}
 	for range queues {
 		if err := <-errs; err != nil {
@@ -220,7 +228,7 @@ func (m *Mux) runHostToProfiles(ctx context.Context) error {
 	return nil
 }
 
-func (m *Mux) runHostQueue(ctx context.Context, q tun.Queue, mtu int) error {
+func (m *Mux) runHostQueue(ctx context.Context, queue int, q tun.Queue, mtu int) error {
 	batchSize := max(1, m.host.BatchSize())
 	slab := make([]byte, batchSize*(mtu+tun.ReadPacketSpacing)+tun.ReadPacketSpacing)
 	packets := make([]tun.ReadPacket, batchSize)
@@ -249,7 +257,7 @@ func (m *Mux) runHostQueue(ctx context.Context, q tun.Queue, mtu int) error {
 				packet.Release()
 				continue
 			}
-			if err := profileTun.injectOutboundPacketContext(ctx, packet); err != nil {
+			if err := profileTun.injectOutboundPacketContext(ctx, queue, packet); err != nil {
 				packet.Release()
 				if ctx.Err() != nil {
 					return nil

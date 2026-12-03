@@ -158,7 +158,7 @@ func TestWireGuardApplyReconcileFailureKeepsSavedDesiredStateAndDegradedRuntime(
 	s := newLifecycleTestSupervisor(t, st)
 	s.cfg.Mode = "tun"
 
-	raw := tunmux.NewChanTUN("wireguard-apply-profile")
+	raw := tunmux.NewChanTUN("wireguard-apply-profile", 1)
 	binds := bindtest.NewChannelBinds()
 	engine := tailmixprofile.NewWireGuardEngine(tailmixprofile.WireGuardEngineConfig{
 		ProfileID: configured.ID, Config: configured.WireGuard.Clone(),
@@ -176,7 +176,7 @@ func TestWireGuardApplyReconcileFailureKeepsSavedDesiredStateAndDegradedRuntime(
 		runtime: runtimeProfile{State: configured, Engine: engine, Tun: raw},
 		status:  status,
 	}
-	hostDevice := tunmux.NewChanTUN("wireguard-apply-host")
+	hostDevice := tunmux.NewChanTUN("wireguard-apply-host", 1)
 	reconcileErr := errors.New("host configure failed")
 	host := &wireGuardApplyFailHost{device: hostDevice, err: reconcileErr}
 	s.host = host
@@ -235,7 +235,7 @@ func TestWireGuardShieldsUpRunningPersistenceFailureRestoresState(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := tunmux.NewChanTUN("shields-test")
+	raw := tunmux.NewChanTUN("shields-test", 1)
 	binds := bindtest.NewChannelBinds()
 	engine := tailmixprofile.NewWireGuardEngine(tailmixprofile.WireGuardEngineConfig{
 		ProfileID: configured.ID, Config: configured.WireGuard.Clone(),

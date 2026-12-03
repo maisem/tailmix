@@ -262,6 +262,23 @@ func TestWireGuardEngineLivePeerChurn(t *testing.T) {
 	}
 }
 
+func TestWireGuardEngineSendsFromEveryTUNQueue(t *testing.T) {
+	nodes := newWireGuardBenchmarkNodes(t, newWGTestFabric(), 2)
+	startWireGuardBenchmarkEngines(t, nodes[:])
+	source, destination := nodes[0], nodes[1]
+	pkt := wireGuardBenchmarkPacket(source.canonicalIP, destination.canonicalIP, 64, 0)
+	// The mux puts each host queue's flows on the matching profile queue.
+	if err := source.profileTUN.InjectOutbound(1, pkt); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-destination.profileTUN.Inbound():
+		got.Release()
+	case <-time.After(5 * time.Second):
+		t.Fatal("packet on the second profile TUN queue was not sent")
+	}
+}
+
 func TestWireGuardEngineRestrictedStartWaitsForCommit(t *testing.T) {
 	e, raw, _ := newFilteredWireGuardEngineWithStart(t, []string{"udp:53"}, false, true)
 	inbound := packet.Generate(packet.UDP4Header{
@@ -431,7 +448,7 @@ func newFilteredWireGuardEngineWithStart(t *testing.T, permissions []string, shi
 	cfg.PacketFilter = wireguardcfg.PacketFilter{Grants: []wireguardcfg.Grant{{
 		Src: []string{"peer:server"}, Dst: []string{"self"}, IP: permissions,
 	}}}
-	raw := tunmux.NewChanTUN("filter-test")
+	raw := tunmux.NewChanTUN("filter-test", 1)
 	binds := bindtest.NewChannelBinds()
 	e := NewWireGuardEngine(WireGuardEngineConfig{
 		ProfileID: "wg-profile", Config: cfg, Secrets: wireguardcfg.Secrets{PrivateKey: &private},

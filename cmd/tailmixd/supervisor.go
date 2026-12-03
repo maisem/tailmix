@@ -357,6 +357,15 @@ func (s *supervisor) startAggregateLocked() error {
 	return nil
 }
 
+// profileTUNQueuesLocked returns the queue count for a new profile TUN: one
+// per host TUN queue, so the profile engine reads them in parallel.
+func (s *supervisor) profileTUNQueuesLocked() int {
+	if s.mux == nil {
+		return 1
+	}
+	return s.mux.HostQueues()
+}
+
 func (s *supervisor) startProfileLocked(configured state.Profile, authKey, authKeyEnv string) error {
 	return s.startProfileLockedWithWireGuardTransition(configured, authKey, authKeyEnv, false)
 }
@@ -369,7 +378,7 @@ func (s *supervisor) startProfileLockedWithWireGuardTransition(configured state.
 	rp := runtimeProfile{State: configured, AuthKeyEnv: authKeyEnv}
 	var profileTUN *tunmux.ChanTUN
 	if s.cfg.Mode == "tun" {
-		profileTUN = tunmux.NewChanTUN("tailmix-" + dnsLabel(configured.ID))
+		profileTUN = tunmux.NewChanTUN("tailmix-"+dnsLabel(configured.ID), s.profileTUNQueuesLocked())
 		rp.Tun = profileTUN
 	}
 	switch configured.Kind {

@@ -19,10 +19,10 @@ func TestPacketReleaseInvalidatesAllHandles(t *testing.T) {
 }
 
 func TestChanTUNReadReleasesTransferredPacket(t *testing.T) {
-	tun := NewChanTUN("test")
+	tun := NewChanTUN("test", 1)
 	packet := tun.pool.copy([]byte("outbound"))
 	stale := packet
-	if err := tun.injectOutboundPacket(packet); err != nil {
+	if err := tun.injectOutboundPacket(0, packet); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 256)
@@ -35,7 +35,7 @@ func TestChanTUNReadReleasesTransferredPacket(t *testing.T) {
 }
 
 func TestChanTUNReadDrainsQueuedBatchInFIFOOrder(t *testing.T) {
-	tun := NewChanTUN("test")
+	tun := NewChanTUN("test", 1)
 	if got := tun.BatchSize(); got != 128 {
 		t.Fatalf("BatchSize = %d, want 128", got)
 	}
@@ -44,7 +44,7 @@ func TestChanTUNReadDrainsQueuedBatchInFIFOOrder(t *testing.T) {
 	for i, payload := range [][]byte{[]byte("first"), []byte("second"), []byte("third")} {
 		packet := tun.pool.copy(payload)
 		stale[i] = packet
-		if err := tun.injectOutboundPacket(packet); err != nil {
+		if err := tun.injectOutboundPacket(0, packet); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -76,9 +76,9 @@ func TestChanTUNReadDrainsQueuedBatchInFIFOOrder(t *testing.T) {
 }
 
 func TestChanTUNReadRespectsCallerBatchCapacity(t *testing.T) {
-	tun := NewChanTUN("test")
+	tun := NewChanTUN("test", 1)
 	for _, payload := range [][]byte{[]byte("first"), []byte("second"), []byte("third")} {
-		if err := tun.InjectOutbound(payload); err != nil {
+		if err := tun.InjectOutbound(0, payload); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -97,13 +97,13 @@ func TestChanTUNReadRespectsCallerBatchCapacity(t *testing.T) {
 }
 
 func TestChanTUNReadReportsSlabOverflowWithoutTruncating(t *testing.T) {
-	tun := NewChanTUN("test")
+	tun := NewChanTUN("test", 1)
 	t.Cleanup(func() { tun.Close() })
 	stale := make([]Packet, 3)
 	for i, payload := range []string{"first", "too large", "last"} {
 		packet := tun.pool.copy([]byte(payload))
 		stale[i] = packet
-		if err := tun.injectOutboundPacket(packet); err != nil {
+		if err := tun.injectOutboundPacket(0, packet); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -132,7 +132,7 @@ func TestChanTUNReadReportsSlabOverflowWithoutTruncating(t *testing.T) {
 }
 
 func TestChanTUNWriteCopiesBorrowedBatchInFIFOOrder(t *testing.T) {
-	tun := NewChanTUN("test")
+	tun := NewChanTUN("test", 1)
 	borrowed := [][]byte{[]byte("--first"), []byte("--second"), []byte("--third")}
 	if n, err := tun.Write(borrowed, 2); err != nil || n != len(borrowed) {
 		t.Fatalf("Write = (%d, %v), want (%d, nil)", n, err, len(borrowed))
@@ -151,7 +151,7 @@ func TestChanTUNWriteCopiesBorrowedBatchInFIFOOrder(t *testing.T) {
 }
 
 func TestChanTUNWriteCopiesBorrowedBuffer(t *testing.T) {
-	tun := NewChanTUN("test")
+	tun := NewChanTUN("test", 1)
 	borrowed := []byte("inbound")
 	n, err := tun.Write([][]byte{borrowed}, 0)
 	if err != nil || n != 1 {
@@ -167,7 +167,7 @@ func TestChanTUNWriteCopiesBorrowedBuffer(t *testing.T) {
 }
 
 func TestChanTUNWriteDropsPerPacketWhenInboundQueueIsFull(t *testing.T) {
-	tun := NewChanTUN("test")
+	tun := NewChanTUN("test", 1)
 	for range chanTUNQueueSize {
 		if n, err := tun.Write([][]byte{{1}}, 0); err != nil || n != 1 {
 			t.Fatalf("fill Write = (%d, %v)", n, err)
@@ -185,10 +185,10 @@ func TestChanTUNWriteDropsPerPacketWhenInboundQueueIsFull(t *testing.T) {
 }
 
 func TestChanTUNCloseReleasesQueuesAndUnblocksRead(t *testing.T) {
-	tun := NewChanTUN("test")
+	tun := NewChanTUN("test", 1)
 	outbound := tun.pool.copy([]byte("outbound"))
 	outboundStale := outbound
-	if err := tun.injectOutboundPacket(outbound); err != nil {
+	if err := tun.injectOutboundPacket(0, outbound); err != nil {
 		t.Fatal(err)
 	}
 	inbound := tun.pool.copy([]byte("inbound"))

@@ -24,7 +24,7 @@ func TestTSNetConfigTUNSelection(t *testing.T) {
 	})
 	for _, name := range []string{"custom_TUN", "wrapped_TUN"} {
 		t.Run(name, func(t *testing.T) {
-			device := tunmux.NewChanTUN("test")
+			device := tunmux.NewChanTUN("test", 1)
 			t.Cleanup(func() { _ = device.Close() })
 			rp.Tun = device
 			if name == "wrapped_TUN" {

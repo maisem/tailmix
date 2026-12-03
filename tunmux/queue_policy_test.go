@@ -33,8 +33,8 @@ func TestRunReturnsWhenCanceledWithFullProfileQueue(t *testing.T) {
 		},
 	}
 	table.Destinations.Insert(netip.PrefixFrom(effectivePeer, 32), packetmap.Destination{ProfileID: "work", CanonicalIP: netip.MustParseAddr("100.64.0.1")})
-	host := &closeRecorder{ChanTUN: NewChanTUN("host")}
-	work := NewChanTUNWithQueueSize("work", 1)
+	host := &closeRecorder{ChanTUN: NewChanTUN("host", 1)}
+	work := NewChanTUNWithQueueSize("work", 1, 1)
 	defer work.Close()
 	mux := NewMux(host, map[string]*ChanTUN{"work": work}, packetmap.New(table), nil)
 
@@ -44,7 +44,7 @@ func TestRunReturnsWhenCanceledWithFullProfileQueue(t *testing.T) {
 	go func() { done <- mux.Run(ctx, host) }()
 	injectTestOutbound(t, host.ChanTUN, testUDP(hostNAT, effectivePeer))
 	injectTestOutbound(t, host.ChanTUN, testUDP(hostNAT, effectivePeer))
-	for deadline := time.Now().Add(5 * time.Second); len(work.outbound) != 1 || len(host.outbound) != 0; {
+	for deadline := time.Now().Add(5 * time.Second); len(work.outbound[0]) != 1 || len(host.outbound[0]) != 0; {
 		if time.Now().After(deadline) {
 			t.Fatal("host packets were not forwarded to the profile queue")
 		}
@@ -63,7 +63,7 @@ func TestRunReturnsWhenCanceledWithFullProfileQueue(t *testing.T) {
 	if !host.closed.Load() {
 		t.Fatal("Run returned without closing the host owner")
 	}
-	if err := mux.AddProfile("home", NewChanTUN("home")); err == nil {
+	if err := mux.AddProfile("home", NewChanTUN("home", 1)); err == nil {
 		t.Fatal("AddProfile succeeded after Run stopped")
 	}
 }

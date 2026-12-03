@@ -15,7 +15,7 @@ import (
 )
 
 func TestTSNetEngineAcceptsProvidedTunBeforeStart(t *testing.T) {
-	tun := tunmux.NewChanTUN("profile-work")
+	tun := tunmux.NewChanTUN("profile-work", 1)
 	engine := NewTSNetEngine(TSNetConfig{
 		ProfileID: "work",
 		Alias:     "work",

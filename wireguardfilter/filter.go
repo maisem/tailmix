@@ -128,10 +128,21 @@ func Compile(cfg wireguardcfg.Config, exitIP netip.Addr, restrictive bool, share
 }
 
 // Device filters packets read from and written to an underlying TUN. Its
-// policy can be replaced atomically without replacing the TUN itself.
+// policy can be replaced atomically without replacing the TUN itself. It
+// exposes every queue of the underlying TUN, each filtered.
 type Device struct {
 	underlying tun.Device
+	queues     []tun.Queue
+	writeTo    func(flow int, bufs [][]byte, offset int) (int, error)
 	policy     atomic.Pointer[Policy]
+}
+
+var _ tun.MultiQueueDevice = (*Device)(nil)
+
+// queue filters packets read from one queue of the underlying TUN.
+type queue struct {
+	d *Device
+	q tun.Queue
 }
 
 // NewDevice wraps underlying with initial. Neither argument may be nil.
@@ -142,7 +153,10 @@ func NewDevice(underlying tun.Device, initial *Policy) (*Device, error) {
 	if initial == nil || initial.filter == nil {
 		return nil, fmt.Errorf("filtered TUN requires an initial policy")
 	}
-	d := &Device{underlying: underlying}
+	d := &Device{underlying: underlying, writeTo: tun.WriteToOf(underlying)}
+	for _, q := range tun.QueuesOf(underlying) {
+		d.queues = append(d.queues, &queue{d: d, q: q})
+	}
 	d.policy.Store(initial)
 	return d, nil
 }
@@ -171,12 +185,22 @@ func (d *Device) Events() <-chan tun.Event {
 }
 func (d *Device) BatchSize() int { return d.underlying.BatchSize() }
 
+// Queues implements [tun.MultiQueueDevice].
+func (d *Device) Queues() []tun.Queue { return d.queues }
+
+// Read reads the first queue.
 func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
+	return d.queues[0].Read(slab, packets)
+}
+
+func (q *queue) File() *os.File { return q.q.File() }
+
+func (q *queue) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 	for {
-		n, err := d.underlying.Read(slab, packets)
+		n, err := q.q.Read(slab, packets)
 		accepted := 0
 		for i := range n {
-			policy := d.policy.Load()
+			policy := q.d.policy.Load()
 			var parsed packet.Parsed
 			pkt := packets[i]
 			parsed.Decode(slab[pkt.Offset : pkt.Offset+pkt.Size])
@@ -195,6 +219,12 @@ func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 }
 
 func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
+	return d.WriteTo(0, bufs, offset)
+}
+
+// WriteTo implements [tun.MultiQueueDevice]. It writes accepted packets to
+// the underlying write queue selected by flow.
+func (d *Device) WriteTo(flow int, bufs [][]byte, offset int) (int, error) {
 	accepted := 0
 	for _, buf := range bufs {
 		policy := d.policy.Load()
@@ -206,7 +236,7 @@ func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
 		}
 	}
 	if accepted > 0 {
-		if _, err := d.underlying.Write(bufs[:accepted], offset); err != nil {
+		if _, err := d.writeTo(flow, bufs[:accepted], offset); err != nil {
 			return 0, err
 		}
 	}
