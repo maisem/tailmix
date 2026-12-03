@@ -80,11 +80,17 @@ func (menu *Menu) Run(client *local.Client) {
 	// D-Bus, and the exported properties are a snapshot of the icon and
 	// title taken partway through. An icon or title that onReady sets after
 	// that snapshot but before the export finishes is lost, and the tray
-	// shows it only after the next state change. Export the item first,
-	// then build the menu, so every update reaches the tray host.
-	start, end := systray.RunWithExternalLoop(nil, menu.onExit)
+	// shows it only after the next state change. Hold onReady until the
+	// export finishes, so every update reaches the tray host. onReady still
+	// runs through the systray package, which answers the tray host's first
+	// menu layout request only after onReady returns.
+	exported := make(chan struct{})
+	start, end := systray.RunWithExternalLoop(func() {
+		<-exported
+		menu.onReady()
+	}, menu.onExit)
 	start()
-	menu.onReady()
+	close(exported)
 	<-menu.quitCh
 	end()
 }
@@ -556,10 +562,15 @@ func onClick(ctx context.Context, item *systray.MenuItem, fn func(ctx context.Co
 }
 
 // watchIPNBus subscribes to the tailscale event bus and sends state updates to chState.
-// This method does not return.
+// This method returns only when the menu exits.
 func (menu *Menu) watchIPNBus() {
 	for {
-		if err := menu.watchIPNBusInner(); err != nil {
+		err := menu.watchIPNBusInner()
+		if menu.bgCtx.Err() != nil {
+			// The menu is exiting.
+			return
+		}
+		if err != nil {
 			log.Println(err)
 			if errors.Is(err, context.Canceled) {
 				// If the context got canceled, we will never be able to

@@ -219,11 +219,14 @@ func TestRun(t *testing.T) {
 	registered := startFakeWatcher(t, busAddr)
 	sock := startFakeLocalAPI(t)
 
-	// Run the systray app. It has no clean way to shut down (systray.Quit
-	// triggers a log.Fatal in the IPN bus watcher), so it is left running
-	// until the test process exits.
+	// Run the systray app. The systray package keeps process-global state
+	// that cannot be reset, so the app can run only once per process.
 	menu := &Menu{Label: "work"}
-	go menu.Run(&local.Client{Socket: sock, UseSocketOnly: true})
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		menu.Run(&local.Client{Socket: sock, UseSocketOnly: true})
+	}()
 
 	select {
 	case item := <-registered:
@@ -303,6 +306,16 @@ func TestRun(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+
+	// Quitting must make Run return. Give the IPN bus watcher time to see
+	// its canceled context too: it used to end the process with log.Fatal.
+	menu.stop()
+	select {
+	case <-runDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after stop")
+	}
+	time.Sleep(500 * time.Millisecond)
 }
 
 // itemProperty returns a StatusNotifierItem property of item.
