@@ -1,6 +1,7 @@
 package tunmux
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"net/netip"
@@ -77,14 +78,28 @@ func onesSum(b []byte) uint16 {
 func tcpChecksumSum(pkt []byte) uint16 {
 	var pseudo, tcp []byte
 	if pkt[0]>>4 == 4 {
-		tcp = pkt[int(pkt[0]&0x0f)*4:]
+		tcp = pkt[int(pkt[0]&0x0f)*4 : binary.BigEndian.Uint16(pkt[2:])]
 		pseudo = append(pseudo, pkt[12:20]...)
 	} else {
-		tcp = pkt[40:]
+		tcp = pkt[40 : 40+int(binary.BigEndian.Uint16(pkt[4:]))]
 		pseudo = append(pseudo, pkt[8:40]...)
 	}
 	pseudo = append(pseudo, 0, 6, byte(len(tcp)>>8), byte(len(tcp)))
 	return onesSum(append(pseudo, tcp...))
+}
+
+// validTestTCP reports whether tcpChecksumSum can read pkt: an IPv4 or IPv6
+// packet whose declared length covers a TCP header and fits the buffer.
+func validTestTCP(pkt []byte) bool {
+	switch {
+	case len(pkt) >= 20 && pkt[0]>>4 == 4:
+		h, n := int(pkt[0]&0x0f)*4, int(binary.BigEndian.Uint16(pkt[2:]))
+		return h >= 20 && n >= h+20 && n <= len(pkt)
+	case len(pkt) >= 40 && pkt[0]>>4 == 6:
+		n := int(binary.BigEndian.Uint16(pkt[4:]))
+		return n >= 20 && 40+n <= len(pkt)
+	}
+	return false
 }
 
 // testMSS returns the MSS option of pkt's TCP header, or 0.
@@ -131,6 +146,8 @@ func TestClampTCPMSS(t *testing.T) {
 		{"no mss", testTCP(v4src, v4dst, tcpFlagSYN, []byte{4, 2}), 1280, false, 0},
 		{"after end of options", testTCP(v4src, v4dst, tcpFlagSYN, append([]byte{0}, mss(1460)...)), 1280, false, 0},
 		{"tiny mtu", testTCP(v4src, v4dst, tcpFlagSYN, mss(1460)), 40, false, 1460},
+		{"ipv4 trailing padding", append(testTCP(v4src, v4dst, tcpFlagSYN, mss(1460)), 0, 0, 0, 0), 1280, true, 1240},
+		{"ipv6 trailing padding", append(testTCP(v6src, v6dst, tcpFlagSYN, mss(1460)), 0, 0, 0, 0), 1280, true, 1220},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			pkt := append([]byte(nil), test.pkt...)
@@ -164,6 +181,13 @@ func TestClampTCPMSSIgnoresOtherPackets(t *testing.T) {
 		{"truncated tcp header", syn[:30]},
 		{"truncated options", syn[:41]},
 		{"bad data offset", func() []byte { p := append([]byte(nil), syn...); p[32] = 0xf0; return p }()},
+		{"ipv4 length ends in options", func() []byte { p := append([]byte(nil), syn...); binary.BigEndian.PutUint16(p[2:], 42); return p }()},
+		{"ipv4 length past buffer", func() []byte { p := append([]byte(nil), syn...); binary.BigEndian.PutUint16(p[2:], 100); return p }()},
+		{"ipv6 length ends in options", func() []byte {
+			p := testTCP(netip.MustParseAddr("fd00::3"), netip.MustParseAddr("2600:1f14::1"), tcpFlagSYN, []byte{2, 4, 0x05, 0xb4})
+			binary.BigEndian.PutUint16(p[4:], 22)
+			return p
+		}()},
 		{"empty", nil},
 		{"garbage", []byte{0x45}},
 	} {
@@ -183,8 +207,47 @@ func FuzzClampTCPMSS(f *testing.F) {
 	f.Add(testTCP(netip.MustParseAddr("172.17.0.3"), netip.MustParseAddr("44.246.238.232"), tcpFlagSYN, []byte{1, 2, 4, 0x05, 0xb4}), 1280)
 	f.Add(testTCP(netip.MustParseAddr("fd00::3"), netip.MustParseAddr("2600:1f14::1"), tcpFlagSYN, []byte{2, 4, 0x05, 0xa0}), 1280)
 	f.Fuzz(func(t *testing.T, pkt []byte, mtu int) {
-		valid := len(pkt) >= 40 && (pkt[0]>>4 == 6 || pkt[0]>>4 == 4 && len(pkt) >= int(pkt[0]&0x0f)*4+20) && tcpChecksumSum(pkt) == 0xffff
-		if clampTCPMSS(pkt, mtu) && valid && tcpChecksumSum(pkt) != 0xffff {
+		orig := append([]byte(nil), pkt...)
+		valid := validTestTCP(pkt) && tcpChecksumSum(pkt) == 0xffff
+		if !clampTCPMSS(pkt, mtu) {
+			if !bytes.Equal(pkt, orig) {
+				t.Fatal("clampTCPMSS changed a packet it reported unchanged")
+			}
+			return
+		}
+		// Only the checksum and the two MSS value bytes may change, and the
+		// MSS must end up within the limit.
+		tcpStart := 40
+		limit := mtu - 60
+		if pkt[0]>>4 == 4 {
+			tcpStart = int(pkt[0]&0x0f) * 4
+			limit = mtu - 40
+		}
+		var diffs []int
+		for i := range pkt {
+			if pkt[i] != orig[i] && i != tcpStart+16 && i != tcpStart+17 {
+				diffs = append(diffs, i)
+			}
+		}
+		if len(diffs) == 0 || diffs[len(diffs)-1]-diffs[0] > 1 {
+			t.Fatalf("changed bytes outside one 2-byte field: %v", diffs)
+		}
+		// The changed bytes must be the value of an MSS option: kind 2,
+		// length 4. If only one byte changed, it may be either value byte.
+		off := -1
+		for _, o := range []int{diffs[0], diffs[0] - 1} {
+			if o-2 >= tcpStart+20 && o+1 >= diffs[len(diffs)-1] && orig[o-2] == 2 && orig[o-1] == 4 {
+				off = o
+				break
+			}
+		}
+		if off < 0 {
+			t.Fatalf("changed bytes %v are not an MSS option value", diffs)
+		}
+		if got := int(binary.BigEndian.Uint16(pkt[off:])); got != limit {
+			t.Fatalf("clamped MSS = %d, want %d", got, limit)
+		}
+		if valid && tcpChecksumSum(pkt) != 0xffff {
 			t.Fatal("clamp broke a valid TCP checksum")
 		}
 	})
@@ -192,6 +255,8 @@ func FuzzClampTCPMSS(f *testing.F) {
 
 func TestMuxClampsForwardedSYN(t *testing.T) {
 	host := NewChanTUN("host", 1)
+	// The profile tunnel, not the host TUN, limits the path.
+	host.mtu = 1500
 	work := NewChanTUN("work", 1)
 	hostNAT := netip.MustParseAddr("100.127.0.1")
 	canonicalSelf := netip.MustParseAddr("100.65.0.10")
@@ -221,5 +286,39 @@ func TestMuxClampsForwardedSYN(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for routed packet")
+	}
+}
+
+func TestMuxClampsInboundSYNACK(t *testing.T) {
+	host := NewChanTUN("host", 1)
+	work := NewChanTUN("work", 1)
+	hostNAT := netip.MustParseAddr("10.250.0.10")
+	effectivePeer := netip.MustParseAddr("100.127.0.1")
+	canonicalSelf := netip.MustParseAddr("100.65.0.10")
+	canonicalPeer := netip.MustParseAddr("100.64.0.1")
+	inbound := new(bart.Table[netip.Addr])
+	inbound.Insert(netip.PrefixFrom(canonicalPeer, 32), effectivePeer)
+	mux := NewMux(host, map[string]*ChanTUN{"work": work}, packetmap.New(packetmap.Table{
+		InboundPeers: map[string]*bart.Table[netip.Addr]{"work": inbound},
+		Sources: map[packetmap.SourceKey]packetmap.Source{
+			{ProfileID: "work"}: {HostIP: hostNAT, CanonicalIP: canonicalSelf},
+		},
+	}), nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go mux.Run(ctx, host)
+
+	injectTestInbound(t, work, testTCP(canonicalPeer, canonicalSelf, tcpFlagSYN|tcpFlagACK, []byte{2, 4, 0x05, 0xb4}))
+	select {
+	case owned := <-host.inbound:
+		got := takeTestPacket(owned)
+		if mss := testMSS(got); mss != chanTUNMTU-40 {
+			t.Errorf("host packet MSS = %d, want %d", mss, chanTUNMTU-40)
+		}
+		if sum := tcpChecksumSum(got); sum != 0xffff {
+			t.Errorf("host packet TCP checksum invalid: sum = %#04x", sum)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for inbound host packet")
 	}
 }

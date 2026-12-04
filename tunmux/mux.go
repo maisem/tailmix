@@ -242,9 +242,6 @@ func (m *Mux) runHostQueue(ctx context.Context, queue int, q tun.Queue, mtu int)
 				packet.Release()
 				continue
 			}
-			// Forwarded connections can carry an MSS sized for a larger
-			// MTU than the host TUN's; see clampTCPMSS.
-			clampTCPMSS(pkt, mtu)
 			_, route, err := m.mapper.Load().Outbound(pkt)
 			if err != nil {
 				m.observeDroppedOutbound(pkt)
@@ -260,6 +257,9 @@ func (m *Mux) runHostQueue(ctx context.Context, queue int, q tun.Queue, mtu int)
 				packet.Release()
 				continue
 			}
+			// Forwarded connections can carry an MSS sized for a larger
+			// MTU than the path through the profile; see clampTCPMSS.
+			clampTCPMSS(pkt, min(mtu, profileTun.mtu))
 			if err := profileTun.injectOutboundPacketContext(ctx, queue, packet); err != nil {
 				packet.Release()
 				if ctx.Err() != nil {
@@ -345,6 +345,11 @@ func (m *Mux) runLocalToHost(ctx context.Context) error {
 }
 
 func (m *Mux) runProfileToHost(ctx context.Context, profileID string, profileTun *ChanTUN) error {
+	hostMTU, err := m.host.MTU()
+	if err != nil {
+		return fmt.Errorf("read host TUN MTU: %w", err)
+	}
+	clampMTU := min(hostMTU, profileTun.mtu)
 	batchSize := max(1, m.host.BatchSize())
 	packets := make([]Packet, 0, batchSize)
 	accepted := make([]Packet, 0, batchSize)
@@ -390,6 +395,9 @@ func (m *Mux) runProfileToHost(ctx context.Context, profileID string, profileTun
 				packet.Release()
 				continue
 			}
+			// Clamp SYN-ACKs too, so hosts behind tailmix0 do not depend
+			// on ICMP "packet too big" for what they send.
+			clampTCPMSS(packet.Bytes(), clampMTU)
 			buf, packetOffset := packet.writeBuffer()
 			offset = packetOffset
 			accepted = append(accepted, packet)

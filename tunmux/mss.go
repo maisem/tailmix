@@ -3,8 +3,9 @@ package tunmux
 import "encoding/binary"
 
 // clampTCPMSS lowers the maximum segment size option of a TCP SYN or SYN-ACK
-// in pkt so that segments fit a link with the given MTU. It reports whether
-// it changed pkt, and updates the TCP checksum to match.
+// in pkt so that segments fit a path with the given MTU. It reports whether
+// it changed pkt, and updates the TCP checksum to match. Mux applies it in
+// both directions with the smaller of the host and profile TUN MTUs.
 //
 // The host kernel derives the MSS of connections it originates from the
 // route MTU. Connections it forwards into the host TUN, such as from
@@ -21,20 +22,22 @@ func clampTCPMSS(pkt []byte, mtu int) bool {
 	switch {
 	case len(pkt) >= 20 && pkt[0]>>4 == 4:
 		headerLen := int(pkt[0]&0x0f) * 4
-		if pkt[9] != 6 || headerLen < 20 || len(pkt) < headerLen {
+		totalLen := int(binary.BigEndian.Uint16(pkt[2:4]))
+		if pkt[9] != 6 || headerLen < 20 || totalLen < headerLen || len(pkt) < totalLen {
 			return false
 		}
 		// Only the first fragment carries the TCP header.
 		if binary.BigEndian.Uint16(pkt[6:8])&0x1fff != 0 {
 			return false
 		}
-		tcp = pkt[headerLen:]
+		tcp = pkt[headerLen:totalLen]
 		maxMSS = mtu - 40
 	case len(pkt) >= 40 && pkt[0]>>4 == 6:
-		if pkt[6] != 6 {
+		payloadLen := int(binary.BigEndian.Uint16(pkt[4:6]))
+		if pkt[6] != 6 || len(pkt) < 40+payloadLen {
 			return false
 		}
-		tcp = pkt[40:]
+		tcp = pkt[40 : 40+payloadLen]
 		maxMSS = mtu - 60
 	default:
 		return false
