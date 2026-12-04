@@ -345,11 +345,13 @@ func (m *Mux) runLocalToHost(ctx context.Context) error {
 }
 
 func (m *Mux) runProfileToHost(ctx context.Context, profileID string, profileTun *ChanTUN) error {
-	hostMTU, err := m.host.MTU()
-	if err != nil {
-		return fmt.Errorf("read host TUN MTU: %w", err)
+	// Clamp to the smaller of the two MTUs. If the host MTU cannot be read,
+	// the profile tunnel's MTU still bounds the path; failing here instead
+	// would stop the whole mux when a profile is added.
+	clampMTU := profileTun.mtu
+	if hostMTU, err := m.host.MTU(); err == nil {
+		clampMTU = min(hostMTU, clampMTU)
 	}
-	clampMTU := min(hostMTU, profileTun.mtu)
 	batchSize := max(1, m.host.BatchSize())
 	packets := make([]Packet, 0, batchSize)
 	accepted := make([]Packet, 0, batchSize)

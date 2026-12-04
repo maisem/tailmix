@@ -291,6 +291,9 @@ func TestMuxClampsForwardedSYN(t *testing.T) {
 
 func TestMuxClampsInboundSYNACK(t *testing.T) {
 	host := NewChanTUN("host", 1)
+	// A host MTU above the profile tunnel's, so that clamping to the host
+	// MTU alone would let the profile path's MTU be exceeded.
+	host.mtu = 1500
 	work := NewChanTUN("work", 1)
 	hostNAT := netip.MustParseAddr("10.250.0.10")
 	effectivePeer := netip.MustParseAddr("100.127.0.1")
