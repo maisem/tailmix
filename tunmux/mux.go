@@ -242,6 +242,9 @@ func (m *Mux) runHostQueue(ctx context.Context, queue int, q tun.Queue, mtu int)
 				packet.Release()
 				continue
 			}
+			// Forwarded connections can carry an MSS sized for a larger
+			// MTU than the host TUN's; see clampTCPMSS.
+			clampTCPMSS(pkt, mtu)
 			_, route, err := m.mapper.Load().Outbound(pkt)
 			if err != nil {
 				m.observeDroppedOutbound(pkt)
