@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/gaissmai/bart v0.29.0
 	github.com/tailscale/netlink v1.1.1-0.20240822203006-4d49adab4de7
-	github.com/tailscale/wireguard-go v0.0.0-20261121000637-a8c4fbf26d6c
+	github.com/tailscale/wireguard-go v0.0.0-20261204003109-5d2f71d36889
 	go.yaml.in/yaml/v2 v2.4.4
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
 	golang.org/x/mod v0.43.0
@@ -13,7 +13,7 @@ require (
 	golang.org/x/sys v0.50.0
 	golang.zx2c4.com/wireguard/windows v1.0.1
 	gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e
-	tailscale.com v1.106.3
+	tailscale.com v1.106.4
 )
 
 require (
