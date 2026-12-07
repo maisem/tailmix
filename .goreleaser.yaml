@@ -49,5 +49,11 @@ changelog:
 
 release:
   prerelease: auto
+  # Only v0.1.25 becomes GitHub's "latest" release. Installs on v0.1.24 and
+  # older update to whatever GitHub calls latest, all at once; v0.1.25 is
+  # the first release that instead asks tailmix.net/api/update. Keeping
+  # later releases off "latest" makes old installs stop at v0.1.25 and then
+  # follow the rollout. Replace with "true" once no old installs remain.
+  make_latest: '{{ if eq .Tag "v0.1.25" }}true{{ else }}false{{ end }}'
   extra_files:
     - glob: ./scripts/install.sh
