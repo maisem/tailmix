@@ -1633,8 +1633,9 @@ const updateHelp = `Usage:
   tailmix update check [--json]
   tailmix update apply [--json]
 
-Automatic updates are enabled by default. Check queries the stable release
-channel immediately; apply installs an available update immediately.
+Automatic updates are enabled by default. Check asks tailmix.net which
+release this machine should run; apply installs it immediately, even before
+a gradual rollout reaches this machine. Disable stops the daily check-ins.
 `
 
 const statusHelp = `Usage:

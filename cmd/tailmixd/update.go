@@ -2,9 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
-	"math/rand/v2"
+	mathrand "math/rand/v2"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -14,8 +15,8 @@ import (
 )
 
 type binaryUpdater interface {
-	Check(context.Context, string) (tailmixupdate.Release, bool, error)
-	Apply(context.Context, string) (tailmixupdate.Release, string, bool, error)
+	Check(context.Context, tailmixupdate.Query) (tailmixupdate.Release, bool, error)
+	Apply(context.Context, tailmixupdate.Query) (tailmixupdate.Release, string, bool, error)
 	Rollback(string) error
 }
 
@@ -44,9 +45,9 @@ func (r *updateRestart) exec(argv, env []string) error {
 
 func defaultUpdateDelay(initial bool) time.Duration {
 	if initial {
-		return 5*time.Minute + time.Duration(rand.Int64N(int64(25*time.Minute)))
+		return 5*time.Minute + time.Duration(mathrand.Int64N(int64(25*time.Minute)))
 	}
-	return 23*time.Hour + time.Duration(rand.Int64N(int64(2*time.Hour)))
+	return 23*time.Hour + time.Duration(mathrand.Int64N(int64(2*time.Hour)))
 }
 
 func (s *supervisor) runUpdateLoop(ctx context.Context) {
@@ -77,7 +78,7 @@ func (s *supervisor) runUpdateLoop(ctx context.Context) {
 		case <-timer.C:
 		}
 		initial = false
-		status, err := s.applyUpdate(ctx)
+		status, err := s.applyUpdate(ctx, false)
 		if err != nil {
 			fmt.Fprintf(s.cfg.Stderr, "automatic update failed: %v\n", err)
 			continue
@@ -134,14 +135,18 @@ func (s *supervisor) CheckForUpdate(ctx context.Context) (controlapi.UpdateStatu
 	if status, restarting := s.restartingUpdateStatus(); restarting {
 		return status, nil
 	}
+	query, err := s.updateQuery(true)
+	if err != nil {
+		return controlapi.UpdateStatus{}, err
+	}
 	if err := s.setUpdateActivity("checking", "", "", false); err != nil {
 		return controlapi.UpdateStatus{}, err
 	}
-	release, newer, err := s.cfg.Updater.Check(ctx, s.cfg.Version)
+	release, differs, err := s.cfg.Updater.Check(ctx, query)
 	available := ""
 	stateName := "idle"
 	lastError := ""
-	if newer {
+	if differs {
 		available = release.Version
 		stateName = "available"
 	}
@@ -156,10 +161,12 @@ func (s *supervisor) CheckForUpdate(ctx context.Context) (controlapi.UpdateStatu
 }
 
 func (s *supervisor) ApplyUpdate(ctx context.Context) (controlapi.UpdateStatus, error) {
-	return s.applyUpdate(ctx)
+	return s.applyUpdate(ctx, true)
 }
 
-func (s *supervisor) applyUpdate(ctx context.Context) (controlapi.UpdateStatus, error) {
+// applyUpdate installs the release the update server names. Manual reports
+// whether a user asked for it, which exempts it from gradual rollout.
+func (s *supervisor) applyUpdate(ctx context.Context, manual bool) (controlapi.UpdateStatus, error) {
 	if s.cfg.Updater == nil {
 		return controlapi.UpdateStatus{}, controlapi.NewError("unsupported", "this installation does not support automatic updates")
 	}
@@ -168,10 +175,14 @@ func (s *supervisor) applyUpdate(ctx context.Context) (controlapi.UpdateStatus, 
 	if status, restarting := s.restartingUpdateStatus(); restarting {
 		return status, nil
 	}
+	query, err := s.updateQuery(manual)
+	if err != nil {
+		return controlapi.UpdateStatus{}, err
+	}
 	if err := s.setUpdateActivity("applying", "", "", false); err != nil {
 		return controlapi.UpdateStatus{}, err
 	}
-	release, oldTarget, updated, err := s.cfg.Updater.Apply(ctx, s.cfg.Version)
+	release, oldTarget, updated, err := s.cfg.Updater.Apply(ctx, query)
 	stateName, available, lastError := "idle", "", ""
 	if err != nil {
 		stateName, lastError = "error", err.Error()
@@ -198,6 +209,21 @@ func (s *supervisor) applyUpdate(ctx context.Context) (controlapi.UpdateStatus, 
 		})
 	}
 	return status, nil
+}
+
+// updateQuery describes this installation to the update server. It creates
+// and persists the random installation ID on first use.
+func (s *supervisor) updateQuery(manual bool) (tailmixupdate.Query, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.Updates.InstallID == "" {
+		s.st.Updates.InstallID = rand.Text()
+		if err := s.store.Save(s.st); err != nil {
+			s.st.Updates.InstallID = ""
+			return tailmixupdate.Query{}, fmt.Errorf("save install ID: %w", err)
+		}
+	}
+	return tailmixupdate.Query{Version: s.cfg.Version, InstallID: s.st.Updates.InstallID, Manual: manual}, nil
 }
 
 func (s *supervisor) restartingUpdateStatus() (controlapi.UpdateStatus, bool) {

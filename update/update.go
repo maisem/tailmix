@@ -1,4 +1,5 @@
 // Package update installs paired tailmix releases published by GoReleaser.
+// The tailmix.net update server decides which release each installation runs.
 package update
 
 import (
@@ -22,43 +23,66 @@ import (
 	"time"
 
 	"golang.org/x/mod/semver"
+	"tailscale.com/hostinfo"
+	"tailscale.com/tailcfg"
 )
 
-const defaultAPIURL = "https://api.github.com/repos/maisem/tailmix/releases/latest"
+const (
+	// defaultServerURL is the tailmix.net endpoint that names the release each
+	// installation should run.
+	defaultServerURL = "https://tailmix.net/api/update"
+	// defaultReleaseURL is the base URL of the GitHub release downloads.
+	defaultReleaseURL = "https://github.com/maisem/tailmix/releases/download"
+)
 
 type HTTPDoer interface {
 	Do(*http.Request) (*http.Response, error)
 }
+
+// Client asks the update server which release to run and installs it.
+// ServerURL and ReleaseURL default to tailmix.net and GitHub releases.
 type Client struct {
-	HTTP                       HTTPDoer
-	APIURL, Root, GOOS, GOARCH string
+	HTTP                                      HTTPDoer
+	ServerURL, ReleaseURL, Root, GOOS, GOARCH string
 }
 type Release struct{ Version, ArchiveURL, ArchiveName, ChecksumsURL string }
-type githubAsset struct{ Name, BrowserDownloadURL string }
-type githubRelease struct {
-	TagName    string        `json:"tag_name"`
-	Draft      bool          `json:"draft"`
-	Prerelease bool          `json:"prerelease"`
-	Assets     []githubAsset `json:"assets"`
+
+// Query describes the installation asking the update server for its release.
+type Query struct {
+	// Version is the running tailmix version.
+	Version string
+	// InstallID is a random identifier of this installation, used only to
+	// place it consistently in a gradual rollout.
+	InstallID string
+	// Manual reports whether a user explicitly asked for the check.
+	Manual bool
 }
 
-func (a *githubAsset) UnmarshalJSON(b []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(b, &fields); err != nil {
-		return err
-	}
-	if err := json.Unmarshal(fields["name"], &a.Name); err != nil {
-		return err
-	}
-	return json.Unmarshal(fields["browser_download_url"], &a.BrowserDownloadURL)
+// serverRequest is the body sent to the update server. V is the request
+// format version.
+type serverRequest struct {
+	V         int               `json:"v"`
+	Version   string            `json:"version"`
+	InstallID string            `json:"installId"`
+	Manual    bool              `json:"manual"`
+	Hostinfo  *tailcfg.Hostinfo `json:"hostinfo"`
+}
+
+// serverResponse names the release to install. An empty Version means stay
+// on the running version.
+type serverResponse struct {
+	Version string `json:"version"`
 }
 
 func (c Client) defaults() Client {
 	if c.HTTP == nil {
 		c.HTTP = &http.Client{Timeout: 10 * time.Minute}
 	}
-	if c.APIURL == "" {
-		c.APIURL = defaultAPIURL
+	if c.ServerURL == "" {
+		c.ServerURL = defaultServerURL
+	}
+	if c.ReleaseURL == "" {
+		c.ReleaseURL = defaultReleaseURL
 	}
 	if c.GOOS == "" {
 		c.GOOS = runtime.GOOS
@@ -69,64 +93,70 @@ func (c Client) defaults() Client {
 	return c
 }
 
-// Latest returns the latest stable release and its platform assets.
-func (c Client) Latest(ctx context.Context) (Release, error) {
+// Check asks the update server which release this installation should run.
+// It reports whether that release differs from the running version; the
+// server may name an older release to roll an installation back.
+func (c Client) Check(ctx context.Context, q Query) (Release, bool, error) {
 	c = c.defaults()
-	var gr githubRelease
-	if err := c.getJSON(ctx, c.APIURL, &gr); err != nil {
-		return Release{}, err
+	body, err := json.Marshal(serverRequest{
+		V:         1,
+		Version:   q.Version,
+		InstallID: q.InstallID,
+		Manual:    q.Manual,
+		Hostinfo:  hostinfo.New(),
+	})
+	if err != nil {
+		return Release{}, false, err
 	}
-	if gr.Draft || gr.Prerelease || !semver.IsValid(gr.TagName) {
-		return Release{}, fmt.Errorf("latest release has invalid stable tag %q", gr.TagName)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.ServerURL, bytes.NewReader(body))
+	if err != nil {
+		return Release{}, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	b, err := c.do(req)
+	if err != nil {
+		return Release{}, false, err
+	}
+	var resp serverResponse
+	if err := json.Unmarshal(b, &resp); err != nil {
+		return Release{}, false, fmt.Errorf("decode update server response: %w", err)
+	}
+	if resp.Version == "" {
+		return Release{}, false, nil
+	}
+	version := canonicalVersion(resp.Version)
+	if !semver.IsValid(version) {
+		return Release{}, false, fmt.Errorf("update server named invalid version %q", resp.Version)
+	}
+	if version == canonicalVersion(q.Version) {
+		return Release{}, false, nil
 	}
 	suffix := ".tar.gz"
 	if c.GOOS == "windows" {
 		suffix = ".zip"
 	}
-	needle := "_" + c.GOOS + "_" + c.GOARCH
-	r := Release{Version: gr.TagName}
-	for _, a := range gr.Assets {
-		switch {
-		case a.Name == "checksums.txt" || strings.HasSuffix(a.Name, "_checksums.txt"):
-			r.ChecksumsURL = a.BrowserDownloadURL
-		case strings.Contains(a.Name, needle) && strings.HasSuffix(a.Name, suffix):
-			if r.ArchiveURL != "" {
-				return Release{}, fmt.Errorf("release has multiple archives for %s/%s", c.GOOS, c.GOARCH)
-			}
-			r.ArchiveURL, r.ArchiveName = a.BrowserDownloadURL, a.Name
-		}
-	}
-	if r.ArchiveURL == "" || r.ChecksumsURL == "" {
-		return Release{}, fmt.Errorf("release %s lacks archive or checksums for %s/%s", gr.TagName, c.GOOS, c.GOARCH)
-	}
-	return r, nil
+	base := strings.TrimSuffix(c.ReleaseURL, "/") + "/" + version + "/"
+	name := "tailmix_" + c.GOOS + "_" + c.GOARCH + suffix
+	return Release{
+		Version:      version,
+		ArchiveURL:   base + name,
+		ArchiveName:  name,
+		ChecksumsURL: base + "checksums.txt",
+	}, true, nil
 }
 
-// Newer reports whether latest is newer than current. Current may omit v.
-func Newer(current, latest string) (bool, error) {
-	if !strings.HasPrefix(current, "v") {
-		current = "v" + current
+// canonicalVersion adds the "v" prefix that release tags carry.
+func canonicalVersion(v string) string {
+	if !strings.HasPrefix(v, "v") {
+		return "v" + v
 	}
-	if !semver.IsValid(current) || !semver.IsValid(latest) {
-		return false, fmt.Errorf("invalid versions %q and %q", current, latest)
-	}
-	return semver.Compare(latest, current) > 0, nil
+	return v
 }
 
-// Check returns the latest release and whether it is newer than current.
-func (c Client) Check(ctx context.Context, current string) (Release, bool, error) {
-	r, err := c.Latest(ctx)
-	if err != nil {
-		return Release{}, false, err
-	}
-	newer, err := Newer(current, r.Version)
-	return r, newer, err
-}
-
-// Apply checks and installs the latest release when it is newer.
-func (c Client) Apply(ctx context.Context, current string) (Release, string, bool, error) {
-	r, newer, err := c.Check(ctx, current)
-	if err != nil || !newer {
+// Apply checks and installs the release the update server names.
+func (c Client) Apply(ctx context.Context, q Query) (Release, string, bool, error) {
+	r, differs, err := c.Check(ctx, q)
+	if err != nil || !differs {
 		return r, "", false, err
 	}
 	old, err := c.Install(ctx, r)
@@ -242,22 +272,15 @@ func (c Client) Recover() error {
 	return nil
 }
 
-func (c Client) getJSON(ctx context.Context, url string, out any) error {
-	b, err := c.get(ctx, url)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(b, out); err != nil {
-		return fmt.Errorf("decode release: %w", err)
-	}
-	return nil
-}
 func (c Client) get(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
+	return c.do(req)
+}
+
+func (c Client) do(req *http.Request) ([]byte, error) {
 	req.Header.Set("User-Agent", "tailmix-updater")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -265,13 +288,9 @@ func (c Client) get(ctx context.Context, url string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		return nil, fmt.Errorf("%s %s: %s", req.Method, req.URL, resp.Status)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
-	if err != nil {
-		return nil, err
-	}
-	return b, nil
+	return io.ReadAll(io.LimitReader(resp.Body, 256<<20))
 }
 
 func verifyChecksum(name string, data, sums []byte) error {

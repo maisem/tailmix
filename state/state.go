@@ -19,6 +19,9 @@ type UpdateState struct {
 	State            string `json:"state,omitempty"`
 	LastChecked      string `json:"lastChecked,omitempty"`
 	LastError        string `json:"lastError,omitempty"`
+	// InstallID is a random identifier sent only with update checks so the
+	// update server can place this installation in a gradual rollout.
+	InstallID string `json:"installId,omitempty"`
 }
 
 type State struct {

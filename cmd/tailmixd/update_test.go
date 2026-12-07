@@ -17,13 +17,16 @@ type fakeBinaryUpdater struct {
 	applyError error
 	rolledBack string
 	applied    chan struct{}
+	queries    []tailmixupdate.Query
 }
 
-func (u *fakeBinaryUpdater) Check(context.Context, string) (tailmixupdate.Release, bool, error) {
+func (u *fakeBinaryUpdater) Check(_ context.Context, q tailmixupdate.Query) (tailmixupdate.Release, bool, error) {
+	u.queries = append(u.queries, q)
 	return u.release, u.newer, nil
 }
 
-func (u *fakeBinaryUpdater) Apply(context.Context, string) (tailmixupdate.Release, string, bool, error) {
+func (u *fakeBinaryUpdater) Apply(_ context.Context, q tailmixupdate.Query) (tailmixupdate.Release, string, bool, error) {
+	u.queries = append(u.queries, q)
 	if u.applied != nil {
 		select {
 		case u.applied <- struct{}{}:
@@ -78,6 +81,16 @@ func TestUpdateControlPersistsDefaultOnPolicyAndAppliesPair(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("update did not request restart")
+	}
+	// The user-initiated check and apply bypass gradual rollout and identify
+	// the installation by one persisted ID.
+	if len(updater.queries) != 2 {
+		t.Fatalf("queries = %+v", updater.queries)
+	}
+	for _, q := range updater.queries {
+		if !q.Manual || q.Version != "v1.0.0" || q.InstallID == "" || q.InstallID != loaded.Updates.InstallID {
+			t.Fatalf("query = %+v, persisted install ID %q", q, loaded.Updates.InstallID)
+		}
 	}
 }
 
@@ -151,6 +164,9 @@ func TestUpdateLoopAutomaticallyAppliesWhenEnabled(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("automatic update did not request restart")
+	}
+	if q := updater.queries[0]; q.Manual || q.InstallID == "" {
+		t.Fatalf("automatic query = %+v", q)
 	}
 }
 

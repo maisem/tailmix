@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,18 +16,26 @@ import (
 	"testing"
 )
 
-func TestApplyVerifiesAndAtomicallyInstallsPair(t *testing.T) {
+func TestApplyInstallsReleaseNamedByServer(t *testing.T) {
 	archive := tarball(t, map[string]string{"nested/tailmix": "client", "nested/tailmixd": "daemon", "README": "ignored"})
 	sum := sha256.Sum256(archive)
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var got serverRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/latest":
-			fmt.Fprintf(w, `{"tag_name":"v1.2.0","assets":[{"name":"tailmix_1.2.0_linux_amd64.tar.gz","browser_download_url":"%s/archive"},{"name":"checksums.txt","browser_download_url":"%s/sums"}]}`, server.URL, server.URL)
-		case "/archive":
+		case "/api/update":
+			if r.Method != http.MethodPost {
+				http.Error(w, "method", http.StatusMethodNotAllowed)
+				return
+			}
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+			// An older release than the one running: the server decides.
+			io.WriteString(w, `{"version":"0.9.0"}`)
+		case "/download/v0.9.0/tailmix_linux_amd64.tar.gz":
 			_, _ = w.Write(archive)
-		case "/sums":
-			fmt.Fprintf(w, "%x  tailmix_1.2.0_linux_amd64.tar.gz\n", sum)
+		case "/download/v0.9.0/checksums.txt":
+			fmt.Fprintf(w, "%x  tailmix_linux_amd64.tar.gz\n", sum)
 		default:
 			http.NotFound(w, r)
 		}
@@ -45,16 +54,19 @@ func TestApplyVerifiesAndAtomicallyInstallsPair(t *testing.T) {
 	if err := os.Symlink("versions/v1.0.0", filepath.Join(root, "current")); err != nil {
 		t.Fatal(err)
 	}
-	c := Client{APIURL: server.URL + "/latest", Root: root, GOOS: "linux", GOARCH: "amd64"}
-	r, old, updated, err := c.Apply(context.Background(), "1.0.0")
+	c := Client{ServerURL: server.URL + "/api/update", ReleaseURL: server.URL + "/download", Root: root, GOOS: "linux", GOARCH: "amd64"}
+	r, old, updated, err := c.Apply(context.Background(), Query{Version: "v1.0.0", InstallID: "id1", Manual: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !updated || r.Version != "v1.2.0" || old != "versions/v1.0.0" {
+	if !updated || r.Version != "v0.9.0" || old != "versions/v1.0.0" {
 		t.Fatalf("Apply = %#v, %q, %v", r, old, updated)
 	}
+	if got.V != 1 || got.Version != "v1.0.0" || got.InstallID != "id1" || !got.Manual || got.Hostinfo == nil || got.Hostinfo.OS == "" {
+		t.Fatalf("server request = %+v", got)
+	}
 	target, _ := os.Readlink(filepath.Join(root, "current"))
-	if target != "versions/v1.2.0" {
+	if target != "versions/v0.9.0" {
 		t.Fatalf("current = %q", target)
 	}
 	for n, want := range map[string]string{"tailmix": "client", "tailmixd": "daemon"} {
@@ -129,14 +141,48 @@ func TestRecoverCleansInterruptedArtifacts(t *testing.T) {
 	}
 }
 
-func TestNewerUsesSemanticVersions(t *testing.T) {
-	newer, err := Newer("1.9.0", "v1.10.0")
-	if err != nil || !newer {
-		t.Fatalf("Newer = %v, %v", newer, err)
-	}
-	newer, err = Newer("1.10.0", "v1.10.0")
-	if err != nil || newer {
-		t.Fatalf("equal Newer = %v, %v", newer, err)
+func TestApplyInstallsNothingUnlessServerNamesAnotherRelease(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		url    string
+	}{
+		"stay":            {status: 200, body: `{}`},
+		"running version": {status: 200, body: `{"version":"1.0.0"}`},
+		"server error":    {status: 500, body: `{"version":"1.2.0"}`},
+		"unreachable":     {url: down.URL},
+	} {
+		t.Run(name, func(t *testing.T) {
+			downloads := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/update" {
+					downloads++
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			url := server.URL + "/api/update"
+			if tc.url != "" {
+				url = tc.url
+			}
+			root := t.TempDir()
+			if err := os.Symlink("versions/v1.0.0", filepath.Join(root, "current")); err != nil {
+				t.Fatal(err)
+			}
+			c := Client{ServerURL: url, ReleaseURL: server.URL + "/download", Root: root, GOOS: "linux", GOARCH: "amd64"}
+			_, _, updated, _ := c.Apply(context.Background(), Query{Version: "v1.0.0", InstallID: "id"})
+			if updated || downloads != 0 {
+				t.Fatalf("updated = %v, downloads = %d", updated, downloads)
+			}
+			if target, _ := os.Readlink(filepath.Join(root, "current")); target != "versions/v1.0.0" {
+				t.Fatalf("current = %q", target)
+			}
+		})
 	}
 }
 
