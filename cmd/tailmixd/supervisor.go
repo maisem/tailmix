@@ -95,6 +95,7 @@ type supervisor struct {
 	socksListener  net.Listener
 	socksRouter    *socksproxy.DynamicRouter
 	networkErr     chan error
+	networkChanged chan struct{}
 	reconcileErr   string
 	updateMu       sync.Mutex
 	updateWake     chan struct{}
@@ -119,16 +120,17 @@ func newSupervisor(store *state.JSONStore, st state.State, initial []runtimeProf
 		initialByID[rp.State.ID] = rp
 	}
 	s := &supervisor{
-		store:         store,
-		cfg:           cfg,
-		st:            state.Clone(st),
-		initial:       initialByID,
-		runtimes:      map[string]*managedProfile{},
-		lastErrors:    map[string]string{},
-		updates:       make(chan runtimeUpdate, 128),
-		networkErr:    make(chan error, 4),
-		updateWake:    make(chan struct{}, 1),
-		updateRestart: make(chan updateRestart, 1),
+		store:          store,
+		cfg:            cfg,
+		st:             state.Clone(st),
+		initial:        initialByID,
+		runtimes:       map[string]*managedProfile{},
+		lastErrors:     map[string]string{},
+		updates:        make(chan runtimeUpdate, 128),
+		networkErr:     make(chan error, 4),
+		networkChanged: make(chan struct{}, 1),
+		updateWake:     make(chan struct{}, 1),
+		updateRestart:  make(chan updateRestart, 1),
 	}
 	s.leaseActivity.SetLeases(networkplan.LeasesFromState(st.Leases))
 	s.loadOperators(s.st)
@@ -178,8 +180,31 @@ func (s *supervisor) Run(ctx context.Context) (retErr error) {
 	defer func() {
 		retErr = errors.Join(retErr, s.close())
 	}()
+	var netTimer *time.Timer
+	var netTimerC <-chan time.Time
+	if s.cfg.Mode == "tun" && startNetworkChangeWatcher != nil {
+		stop, err := startNetworkChangeWatcher(s.notifyNetworkChanged)
+		if err != nil {
+			fmt.Fprintf(s.cfg.Stderr, "network change watcher unavailable: %v\n", err)
+		} else {
+			defer stop()
+			netTimer = time.NewTimer(time.Hour)
+			netTimer.Stop()
+			defer netTimer.Stop()
+		}
+	}
 	for {
 		select {
+		case <-s.networkChanged:
+			if netTimer != nil {
+				// Restart the timer so a burst of events is applied once,
+				// after the network has been quiet for the debounce period.
+				netTimer.Reset(networkChangeDebounce)
+				netTimerC = netTimer.C
+			}
+		case <-netTimerC:
+			netTimerC = nil
+			s.reapplyAfterNetworkChange()
 		case <-ctx.Done():
 			return nil
 		case err := <-s.networkErr:
@@ -571,6 +596,39 @@ func (s *supervisor) applyPlanLocked(statuses []tailmixprofile.Status) error {
 		s.planPending.DNS = false
 	}
 	return s.adoptPlanLocked(plan)
+}
+
+// notifyNetworkChanged records a host network change without blocking.
+func (s *supervisor) notifyNetworkChanged() {
+	select {
+	case s.networkChanged <- struct{}{}:
+	default:
+	}
+}
+
+// reapplyAfterNetworkChange installs the current host routes and DNS
+// configuration again. The OS can drop or hide them when the uplink changes
+// while tailmixd's plan stays the same, so nothing else would reapply them.
+// The host Configure reads the installed state back and only changes what
+// differs, and the DNS configuration is rewritten.
+//
+// This does not fix macOS keeping stale resolver state in configd after the
+// resolver files were rewritten: that case is still open.
+func (s *supervisor) reapplyAfterNetworkChange() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reapplyHostLocked(); err != nil {
+		fmt.Fprintf(s.cfg.Stderr, "re-apply network configuration after network change: %v\n", err)
+	}
+}
+
+func (s *supervisor) reapplyHostLocked() error {
+	if s.st.Down || s.host == nil {
+		return nil
+	}
+	s.planPending.Mapping = true
+	s.planPending.DNS = true
+	return s.reconcileLocked()
 }
 
 func (s *supervisor) adoptPlanLocked(plan networkplan.Plan) error {
