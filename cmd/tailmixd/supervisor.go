@@ -95,6 +95,7 @@ type supervisor struct {
 	socksListener  net.Listener
 	socksRouter    *socksproxy.DynamicRouter
 	networkErr     chan error
+	networkChanged chan struct{}
 	reconcileErr   string
 	updateMu       sync.Mutex
 	updateWake     chan struct{}
@@ -119,16 +120,17 @@ func newSupervisor(store *state.JSONStore, st state.State, initial []runtimeProf
 		initialByID[rp.State.ID] = rp
 	}
 	s := &supervisor{
-		store:         store,
-		cfg:           cfg,
-		st:            state.Clone(st),
-		initial:       initialByID,
-		runtimes:      map[string]*managedProfile{},
-		lastErrors:    map[string]string{},
-		updates:       make(chan runtimeUpdate, 128),
-		networkErr:    make(chan error, 4),
-		updateWake:    make(chan struct{}, 1),
-		updateRestart: make(chan updateRestart, 1),
+		store:          store,
+		cfg:            cfg,
+		st:             state.Clone(st),
+		initial:        initialByID,
+		runtimes:       map[string]*managedProfile{},
+		lastErrors:     map[string]string{},
+		updates:        make(chan runtimeUpdate, 128),
+		networkErr:     make(chan error, 4),
+		networkChanged: make(chan struct{}, 1),
+		updateWake:     make(chan struct{}, 1),
+		updateRestart:  make(chan updateRestart, 1),
 	}
 	s.leaseActivity.SetLeases(networkplan.LeasesFromState(st.Leases))
 	s.loadOperators(s.st)
@@ -153,15 +155,7 @@ func (s *supervisor) Run(ctx context.Context) (retErr error) {
 			fmt.Fprintf(s.cfg.Stderr, "profile %s failed to start: %v\n", profileName(configured), err)
 		}
 	}
-	if err := s.reconcileLocked(); err != nil {
-		if !errors.Is(err, effectiveip.ErrPoolExhausted) {
-			s.mu.Unlock()
-			return errors.Join(err, s.close())
-		}
-		// Keep control running so a later profile update or API request can
-		// retry after absent leases finish their grace period.
-		fmt.Fprintln(s.cfg.Stderr, "effective IP pool exhausted; waiting for a reconciliation retry")
-	}
+	s.reconcileAtStartLocked()
 	control, err := startControlServer(s.ctx, s.cfg.SocketDir, &s.operators, s)
 	if err != nil {
 		s.mu.Unlock()
@@ -178,10 +172,39 @@ func (s *supervisor) Run(ctx context.Context) (retErr error) {
 	defer func() {
 		retErr = errors.Join(retErr, s.close())
 	}()
+	var netTimer *time.Timer
+	var netTimerC <-chan time.Time
+	// reapplyAttempt counts the attempts since the last network event.
+	reapplyAttempt := 0
+	if s.cfg.Mode == "tun" && startNetworkChangeWatcher != nil {
+		stop, err := startNetworkChangeWatcher(s.notifyNetworkChanged)
+		if err != nil {
+			fmt.Fprintf(s.cfg.Stderr, "network change watcher unavailable: %v\n", err)
+		} else {
+			defer stop()
+			netTimer = time.NewTimer(time.Hour)
+			netTimer.Stop()
+			defer netTimer.Stop()
+		}
+	}
 	for {
 		select {
-		case <-ctx.Done():
-			return nil
+		case <-s.networkChanged:
+			if netTimer != nil {
+				// Restart the timer so a burst of events is applied once,
+				// after the network has been quiet for the debounce period.
+				// A new event also restarts the retry schedule.
+				reapplyAttempt = 0
+				netTimer.Reset(networkChangeDebounce)
+				netTimerC = netTimer.C
+			}
+		case <-netTimerC:
+			netTimerC = nil
+			reapplyAttempt++
+			if wait, retry := s.reapplyStep(reapplyAttempt); retry {
+				netTimer.Reset(wait)
+				netTimerC = netTimer.C
+			}
 		case err := <-s.networkErr:
 			if err != nil {
 				return err
@@ -571,6 +594,83 @@ func (s *supervisor) applyPlanLocked(statuses []tailmixprofile.Status) error {
 		s.planPending.DNS = false
 	}
 	return s.adoptPlanLocked(plan)
+}
+
+// reconcileAtStartLocked applies the initial plan. A failure does not stop the
+// daemon: it keeps running degraded, reports the error through status, and
+// tries again like after a network change, so the control API stays available
+// to fix or remove the cause.
+func (s *supervisor) reconcileAtStartLocked() {
+	err := s.reconcileLocked()
+	switch {
+	case err == nil:
+	case errors.Is(err, effectiveip.ErrPoolExhausted):
+		// Keep control running so a later profile update or API request can
+		// retry after absent leases finish their grace period.
+		fmt.Fprintln(s.cfg.Stderr, "effective IP pool exhausted; waiting for a reconciliation retry")
+	default:
+		s.logReapplyLocked("initial network configuration failed; running degraded: %v", err)
+		s.notifyNetworkChanged()
+	}
+}
+
+// notifyNetworkChanged records a host network change without blocking.
+func (s *supervisor) notifyNetworkChanged() {
+	select {
+	case s.networkChanged <- struct{}{}:
+	default:
+	}
+}
+
+// reapplyStep makes re-apply attempt number attempt (counted from 1) after a
+// network change. It reports whether to try again and how long to wait first.
+//
+// The OS can drop or hide the host routes and DNS configuration tailmixd
+// installed when the uplink changes while tailmixd's plan stays the same, so
+// nothing else would install them again. The host Configure reads the
+// installed state back and only changes what differs, and the DNS
+// configuration is rewritten. While the network is still settling the apply
+// can fail, so a failure is retried after the waits in reapplyBackoff. Only
+// the final failure is reported as an error.
+//
+// This does not fix macOS keeping stale resolver state in configd after the
+// resolver files were rewritten: that case is still open.
+func (s *supervisor) reapplyStep(attempt int) (wait time.Duration, retry bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	applied, err := s.reapplyHostLocked()
+	switch {
+	case !applied:
+		// The daemon is down or has no host TUN: nothing to restore.
+		return 0, false
+	case err == nil:
+		s.logReapplyLocked("network change: reapplied after attempt %d", attempt)
+		return 0, false
+	case attempt <= len(reapplyBackoff):
+		return reapplyBackoff[attempt-1], true
+	default:
+		s.logReapplyLocked("re-apply network configuration after network change failed after %d attempts: %v", attempt, err)
+		return 0, false
+	}
+}
+
+// logReapplyLocked prints a timestamped line. The re-apply runs unattended,
+// so the time of each outcome is what lets a log be matched to a network
+// change.
+func (s *supervisor) logReapplyLocked(format string, args ...any) {
+	fmt.Fprintf(s.cfg.Stderr, "%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
+}
+
+// reapplyHostLocked marks the host routes and DNS configuration pending and
+// reconciles. applied is false if there was nothing to do because the daemon
+// is down or has no host TUN.
+func (s *supervisor) reapplyHostLocked() (applied bool, err error) {
+	if s.st.Down || s.host == nil {
+		return false, nil
+	}
+	s.planPending.Mapping = true
+	s.planPending.DNS = true
+	return true, s.reconcileLocked()
 }
 
 func (s *supervisor) adoptPlanLocked(plan networkplan.Plan) error {
