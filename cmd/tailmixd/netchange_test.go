@@ -174,15 +174,56 @@ func TestReapplyStepRetriesUntilSuccess(t *testing.T) {
 	}
 }
 
-func TestReapplyStepFirstAttemptSucceedsQuietly(t *testing.T) {
+func TestReapplyStepLogsSuccessOnFirstAttempt(t *testing.T) {
 	s, _, _ := newReapplyTestSupervisor(t)
 	var stderr bytes.Buffer
 	s.cfg.Stderr = &stderr
 	if _, attempts := reapplyUntilDone(s); attempts != 1 {
 		t.Fatalf("attempts = %d, want 1", attempts)
 	}
-	if stderr.Len() != 0 {
-		t.Fatalf("log = %q, want none", stderr.String())
+	out := stderr.String()
+	if !strings.Contains(out, " network change: reapplied after attempt 1\n") || out[4] != '-' {
+		t.Fatalf("log = %q, want a timestamped success line", out)
+	}
+}
+
+// A failed initial apply must not stop the daemon. It stays up, reports the
+// error and schedules the same retry as after a network change.
+func TestReconcileAtStartKeepsRunningWhenApplyFails(t *testing.T) {
+	s, host, _ := newReapplyTestSupervisor(t)
+	var stderr bytes.Buffer
+	s.cfg.Stderr = &stderr
+	host.failures = 1
+	s.mu.Lock()
+	s.reconcileAtStartLocked()
+	reconcileErr := s.reconcileErr
+	s.mu.Unlock()
+	if !strings.Contains(reconcileErr, "verify failed") {
+		t.Fatalf("reconcile error = %q, want the apply failure", reconcileErr)
+	}
+	if !strings.Contains(stderr.String(), "running degraded") {
+		t.Fatalf("log = %q, want a degraded notice", stderr.String())
+	}
+	if len(s.networkChanged) != 1 {
+		t.Fatal("no retry was scheduled")
+	}
+	if _, attempts := reapplyUntilDone(s); attempts != 1 {
+		t.Fatalf("retry attempts = %d, want the first to succeed", attempts)
+	}
+	if s.reconcileErr != "" {
+		t.Fatalf("reconcile error after recovery = %q", s.reconcileErr)
+	}
+}
+
+func TestReconcileAtStartQuietOnSuccess(t *testing.T) {
+	s, _, _ := newReapplyTestSupervisor(t)
+	var stderr bytes.Buffer
+	s.cfg.Stderr = &stderr
+	s.mu.Lock()
+	s.reconcileAtStartLocked()
+	s.mu.Unlock()
+	if stderr.Len() != 0 || len(s.networkChanged) != 0 {
+		t.Fatalf("log = %q, queued = %d, want none", stderr.String(), len(s.networkChanged))
 	}
 }
 

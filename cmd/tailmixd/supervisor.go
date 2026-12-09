@@ -155,15 +155,7 @@ func (s *supervisor) Run(ctx context.Context) (retErr error) {
 			fmt.Fprintf(s.cfg.Stderr, "profile %s failed to start: %v\n", profileName(configured), err)
 		}
 	}
-	if err := s.reconcileLocked(); err != nil {
-		if !errors.Is(err, effectiveip.ErrPoolExhausted) {
-			s.mu.Unlock()
-			return errors.Join(err, s.close())
-		}
-		// Keep control running so a later profile update or API request can
-		// retry after absent leases finish their grace period.
-		fmt.Fprintln(s.cfg.Stderr, "effective IP pool exhausted; waiting for a reconciliation retry")
-	}
+	s.reconcileAtStartLocked()
 	control, err := startControlServer(s.ctx, s.cfg.SocketDir, &s.operators, s)
 	if err != nil {
 		s.mu.Unlock()
@@ -604,6 +596,24 @@ func (s *supervisor) applyPlanLocked(statuses []tailmixprofile.Status) error {
 	return s.adoptPlanLocked(plan)
 }
 
+// reconcileAtStartLocked applies the initial plan. A failure does not stop the
+// daemon: it keeps running degraded, reports the error through status, and
+// tries again like after a network change, so the control API stays available
+// to fix or remove the cause.
+func (s *supervisor) reconcileAtStartLocked() {
+	err := s.reconcileLocked()
+	switch {
+	case err == nil:
+	case errors.Is(err, effectiveip.ErrPoolExhausted):
+		// Keep control running so a later profile update or API request can
+		// retry after absent leases finish their grace period.
+		fmt.Fprintln(s.cfg.Stderr, "effective IP pool exhausted; waiting for a reconciliation retry")
+	default:
+		s.logReapplyLocked("initial network configuration failed; running degraded: %v", err)
+		s.notifyNetworkChanged()
+	}
+}
+
 // notifyNetworkChanged records a host network change without blocking.
 func (s *supervisor) notifyNetworkChanged() {
 	select {
@@ -634,9 +644,7 @@ func (s *supervisor) reapplyStep(attempt int) (wait time.Duration, retry bool) {
 		// The daemon is down or has no host TUN: nothing to restore.
 		return 0, false
 	case err == nil:
-		if attempt > 1 {
-			s.logReapplyLocked("reapplied after attempt %d", attempt)
-		}
+		s.logReapplyLocked("network change: reapplied after attempt %d", attempt)
 		return 0, false
 	case attempt <= len(reapplyBackoff):
 		return reapplyBackoff[attempt-1], true
