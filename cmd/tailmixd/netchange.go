@@ -12,6 +12,11 @@ import (
 // is still rewriting its own routing and resolver state during that burst.
 const networkChangeDebounce = 2 * time.Second
 
+// reapplyBackoff lists the waits before each retry of a failed re-apply: up to
+// len(reapplyBackoff)+1 attempts per network change. It is a variable so tests
+// can shorten it.
+var reapplyBackoff = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
+
 // startNetworkChangeWatcher calls notify whenever the host network changed in
 // a way that can leave the OS routing table or resolver state out of step with
 // what tailmixd installed. notify must not block. The returned function stops

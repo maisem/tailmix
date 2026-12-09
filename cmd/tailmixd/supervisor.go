@@ -182,6 +182,8 @@ func (s *supervisor) Run(ctx context.Context) (retErr error) {
 	}()
 	var netTimer *time.Timer
 	var netTimerC <-chan time.Time
+	// reapplyAttempt counts the attempts since the last network event.
+	reapplyAttempt := 0
 	if s.cfg.Mode == "tun" && startNetworkChangeWatcher != nil {
 		stop, err := startNetworkChangeWatcher(s.notifyNetworkChanged)
 		if err != nil {
@@ -199,14 +201,18 @@ func (s *supervisor) Run(ctx context.Context) (retErr error) {
 			if netTimer != nil {
 				// Restart the timer so a burst of events is applied once,
 				// after the network has been quiet for the debounce period.
+				// A new event also restarts the retry schedule.
+				reapplyAttempt = 0
 				netTimer.Reset(networkChangeDebounce)
 				netTimerC = netTimer.C
 			}
 		case <-netTimerC:
 			netTimerC = nil
-			s.reapplyAfterNetworkChange()
-		case <-ctx.Done():
-			return nil
+			reapplyAttempt++
+			if wait, retry := s.reapplyStep(reapplyAttempt); retry {
+				netTimer.Reset(wait)
+				netTimerC = netTimer.C
+			}
 		case err := <-s.networkErr:
 			if err != nil {
 				return err
@@ -606,29 +612,57 @@ func (s *supervisor) notifyNetworkChanged() {
 	}
 }
 
-// reapplyAfterNetworkChange installs the current host routes and DNS
-// configuration again. The OS can drop or hide them when the uplink changes
-// while tailmixd's plan stays the same, so nothing else would reapply them.
-// The host Configure reads the installed state back and only changes what
-// differs, and the DNS configuration is rewritten.
+// reapplyStep makes re-apply attempt number attempt (counted from 1) after a
+// network change. It reports whether to try again and how long to wait first.
+//
+// The OS can drop or hide the host routes and DNS configuration tailmixd
+// installed when the uplink changes while tailmixd's plan stays the same, so
+// nothing else would install them again. The host Configure reads the
+// installed state back and only changes what differs, and the DNS
+// configuration is rewritten. While the network is still settling the apply
+// can fail, so a failure is retried after the waits in reapplyBackoff. Only
+// the final failure is reported as an error.
 //
 // This does not fix macOS keeping stale resolver state in configd after the
 // resolver files were rewritten: that case is still open.
-func (s *supervisor) reapplyAfterNetworkChange() {
+func (s *supervisor) reapplyStep(attempt int) (wait time.Duration, retry bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.reapplyHostLocked(); err != nil {
-		fmt.Fprintf(s.cfg.Stderr, "re-apply network configuration after network change: %v\n", err)
+	applied, err := s.reapplyHostLocked()
+	switch {
+	case !applied:
+		// The daemon is down or has no host TUN: nothing to restore.
+		return 0, false
+	case err == nil:
+		if attempt > 1 {
+			s.logReapplyLocked("reapplied after attempt %d", attempt)
+		}
+		return 0, false
+	case attempt <= len(reapplyBackoff):
+		return reapplyBackoff[attempt-1], true
+	default:
+		s.logReapplyLocked("re-apply network configuration after network change failed after %d attempts: %v", attempt, err)
+		return 0, false
 	}
 }
 
-func (s *supervisor) reapplyHostLocked() error {
+// logReapplyLocked prints a timestamped line. The re-apply runs unattended,
+// so the time of each outcome is what lets a log be matched to a network
+// change.
+func (s *supervisor) logReapplyLocked(format string, args ...any) {
+	fmt.Fprintf(s.cfg.Stderr, "%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
+}
+
+// reapplyHostLocked marks the host routes and DNS configuration pending and
+// reconciles. applied is false if there was nothing to do because the daemon
+// is down or has no host TUN.
+func (s *supervisor) reapplyHostLocked() (applied bool, err error) {
 	if s.st.Down || s.host == nil {
-		return nil
+		return false, nil
 	}
 	s.planPending.Mapping = true
 	s.planPending.DNS = true
-	return s.reconcileLocked()
+	return true, s.reconcileLocked()
 }
 
 func (s *supervisor) adoptPlanLocked(plan networkplan.Plan) error {

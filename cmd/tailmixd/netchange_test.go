@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,12 +17,21 @@ import (
 
 type countingHost struct {
 	configures int
+	// failures is the number of Configure calls that fail before one succeeds.
+	failures int
 }
 
-func (h *countingHost) Device() tun.Device             { return nil }
-func (h *countingHost) Name() string                   { return "utun42" }
-func (h *countingHost) Close() error                   { return nil }
-func (h *countingHost) Configure(hosttun.Config) error { h.configures++; return nil }
+func (h *countingHost) Device() tun.Device { return nil }
+func (h *countingHost) Name() string       { return "utun42" }
+func (h *countingHost) Close() error       { return nil }
+func (h *countingHost) Configure(hosttun.Config) error {
+	h.configures++
+	if h.failures > 0 {
+		h.failures--
+		return errors.New("verify failed")
+	}
+	return nil
+}
 
 type countingDNSService struct {
 	tailmixdns.Service
@@ -84,8 +96,8 @@ func TestReapplyHostAppliesUnchangedPlan(t *testing.T) {
 	if host.configures != hostBefore || dns.configures != dnsBefore {
 		t.Fatalf("unchanged plan was applied again: host=%d dns=%d", host.configures, dns.configures)
 	}
-	if err := s.reapplyHostLocked(); err != nil {
-		t.Fatal(err)
+	if applied, err := s.reapplyHostLocked(); !applied || err != nil {
+		t.Fatalf("reapply = %v, %v", applied, err)
 	}
 	if host.configures != hostBefore+1 || dns.configures != dnsBefore+1 {
 		t.Fatalf("reapply applied host=%d dns=%d, want %d and %d", host.configures, dns.configures, hostBefore+1, dnsBefore+1)
@@ -100,13 +112,13 @@ func TestReapplyHostSkipsWhenDownOrWithoutHost(t *testing.T) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.st.Down = true
-	if err := s.reapplyHostLocked(); err != nil {
-		t.Fatal(err)
+	if applied, err := s.reapplyHostLocked(); applied || err != nil {
+		t.Fatalf("reapply while down = %v, %v", applied, err)
 	}
 	s.st.Down = false
 	s.host = nil
-	if err := s.reapplyHostLocked(); err != nil {
-		t.Fatal(err)
+	if applied, err := s.reapplyHostLocked(); applied || err != nil {
+		t.Fatalf("reapply without host = %v, %v", applied, err)
 	}
 	if host.configures != 0 || dns.configures != 0 {
 		t.Fatalf("applied host=%d dns=%d while down or without host", host.configures, dns.configures)
@@ -120,5 +132,96 @@ func TestNotifyNetworkChangedDoesNotBlock(t *testing.T) {
 	}
 	if got := len(s.networkChanged); got != 1 {
 		t.Fatalf("queued notifications = %d, want 1", got)
+	}
+}
+
+func setReapplyBackoff(t *testing.T, waits ...time.Duration) {
+	t.Helper()
+	old := reapplyBackoff
+	reapplyBackoff = waits
+	t.Cleanup(func() { reapplyBackoff = old })
+}
+
+// reapplyUntilDone runs attempts the way the Run loop does and returns the
+// waits it was asked to sleep and the number of attempts made.
+func reapplyUntilDone(s *supervisor) (waits []time.Duration, attempts int) {
+	for {
+		attempts++
+		wait, retry := s.reapplyStep(attempts)
+		if !retry {
+			return waits, attempts
+		}
+		waits = append(waits, wait)
+	}
+}
+
+func TestReapplyStepRetriesUntilSuccess(t *testing.T) {
+	setReapplyBackoff(t, time.Second, 2*time.Second, 4*time.Second, 8*time.Second)
+	s, host, _ := newReapplyTestSupervisor(t)
+	var stderr bytes.Buffer
+	s.cfg.Stderr = &stderr
+	host.failures = 2
+	waits, attempts := reapplyUntilDone(s)
+	if attempts != 3 || len(waits) != 2 || waits[0] != time.Second || waits[1] != 2*time.Second {
+		t.Fatalf("attempts = %d, waits = %v, want 3 attempts after 1s and 2s", attempts, waits)
+	}
+	if host.configures != 3 {
+		t.Fatalf("Configure calls = %d, want 3", host.configures)
+	}
+	out := stderr.String()
+	if !strings.Contains(out, "reapplied after attempt 3") || strings.Contains(out, "verify failed") {
+		t.Fatalf("log = %q, want only the info line", out)
+	}
+}
+
+func TestReapplyStepFirstAttemptSucceedsQuietly(t *testing.T) {
+	s, _, _ := newReapplyTestSupervisor(t)
+	var stderr bytes.Buffer
+	s.cfg.Stderr = &stderr
+	if _, attempts := reapplyUntilDone(s); attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("log = %q, want none", stderr.String())
+	}
+}
+
+func TestReapplyStepGivesUpAndLogsOnlyTheFinalError(t *testing.T) {
+	setReapplyBackoff(t, time.Second, 2*time.Second, 4*time.Second, 8*time.Second)
+	s, host, _ := newReapplyTestSupervisor(t)
+	var stderr bytes.Buffer
+	s.cfg.Stderr = &stderr
+	host.failures = 100
+	waits, attempts := reapplyUntilDone(s)
+	if attempts != 5 || len(waits) != 4 || waits[3] != 8*time.Second {
+		t.Fatalf("attempts = %d, waits = %v, want 5 attempts and 4 waits ending at 8s", attempts, waits)
+	}
+	out := stderr.String()
+	if strings.Count(out, "\n") != 1 || !strings.Contains(out, "failed after 5 attempts: ") || !strings.Contains(out, "verify failed") {
+		t.Fatalf("log = %q, want one final error line", out)
+	}
+	if line := strings.SplitN(out, " ", 2)[0]; len(line) < len("2006-01-02T15:04:05Z") || line[4] != '-' {
+		t.Fatalf("log line %q does not start with a timestamp", out)
+	}
+}
+
+func TestReapplyStepStopsRetryingWhenDaemonGoesDown(t *testing.T) {
+	setReapplyBackoff(t, time.Second, 2*time.Second)
+	s, host, _ := newReapplyTestSupervisor(t)
+	var stderr bytes.Buffer
+	s.cfg.Stderr = &stderr
+	host.failures = 100
+	if _, retry := s.reapplyStep(1); !retry {
+		t.Fatal("failed attempt was not scheduled for retry")
+	}
+	s.mu.Lock()
+	s.st.Down = true
+	s.mu.Unlock()
+	before := host.configures
+	if _, retry := s.reapplyStep(2); retry {
+		t.Fatal("retry scheduled while the daemon is down")
+	}
+	if host.configures != before || stderr.Len() != 0 {
+		t.Fatalf("down daemon applied host=%d more times, log %q", host.configures-before, stderr.String())
 	}
 }
