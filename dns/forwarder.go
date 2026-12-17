@@ -45,6 +45,7 @@ type Forwarder struct {
 	queryer    ProfileDNSQueryer
 	resolvers  []*dnstype.Resolver
 	names      atomic.Pointer[MagicDNSNames]
+	addresses  atomic.Pointer[map[netip.Addr]netip.Addr]
 	udp        *net.UDPConn
 	tcp        net.Listener
 	addr       netip.AddrPort
@@ -119,6 +120,10 @@ const forwarderListenAttempts = 10
 // SetNames replaces the MagicDNS names used to finish CNAME answers. Forwarders
 // outlive reconciles, while names follow peers and their effective IPs.
 func (f *Forwarder) SetNames(names *MagicDNSNames) { f.names.Store(names) }
+
+// SetAddresses replaces the canonical to effective address mapping of the
+// profile this forwarder serves, used by rewriteAddresses.
+func (f *Forwarder) SetAddresses(addresses map[netip.Addr]netip.Addr) { f.addresses.Store(&addresses) }
 
 func listenForwarder(ctx context.Context,
 	listenUDP func(string, *net.UDPAddr) (*net.UDPConn, error),
@@ -289,6 +294,11 @@ func (f *Forwarder) answer(network string, query []byte) []byte {
 	ctx, cancel := context.WithTimeout(f.ctx, requestTimeout)
 	defer cancel()
 	response, err := f.exchange(ctx, network, query)
+	if err == nil {
+		if addresses := f.addresses.Load(); addresses != nil {
+			response, err = rewriteAddresses(response, *addresses)
+		}
+	}
 	if err == nil {
 		response, err = f.names.Load().finishCNAME(response)
 	}

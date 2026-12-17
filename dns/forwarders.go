@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 
 	"golang.org/x/net/dns/dnsmessage"
 	"tailscale.com/types/dnstype"
@@ -33,6 +34,7 @@ func (f *Forwarders) Configure(ctx context.Context, cfg LiveConfig, lookup func(
 	cfg.Routes = append([]Route(nil), cfg.Routes...)
 	names := NewMagicDNSNames(cfg.Domains, cfg.Records)
 	next := make(map[forwarderKey]*Forwarder)
+	addresses := make(map[forwarderKey]map[netip.Addr]netip.Addr)
 	created := make(map[forwarderKey]*Forwarder)
 	closeCreated := func() error {
 		var errs []error
@@ -81,6 +83,8 @@ func (f *Forwarders) Configure(ctx context.Context, cfg LiveConfig, lookup func(
 			created[key] = forwarder
 		}
 		next[key] = forwarder
+		// Routes sharing a forwarder share its profile, so their addresses agree.
+		addresses[key] = route.Addresses
 		route.Resolvers = []*dnstype.Resolver{forwarder.Resolver()}
 	}
 	if err := apply(cfg); err != nil {
@@ -94,6 +98,7 @@ func (f *Forwarders) Configure(ctx context.Context, cfg LiveConfig, lookup func(
 	for key, forwarder := range next {
 		if key.resolvers != "blocked-root" {
 			forwarder.SetNames(names)
+			forwarder.SetAddresses(addresses[key])
 		}
 	}
 	f.current = next

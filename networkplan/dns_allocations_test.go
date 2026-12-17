@@ -13,6 +13,65 @@ import (
 	"github.com/maisem/tailmix/state"
 )
 
+// Split-DNS address rewrites come from the netmap of the route's own profile,
+// including nodes without a MagicDNS name, and never from another tailnet that
+// reuses the same canonical address.
+func TestDNSLiveConfigSplitAddressesArePerProfile(t *testing.T) {
+	st := state.State{SyntheticPool: "100.127.0.0/16", SyntheticPoolV6: "fd6d:6e65:7400::/64"}
+	if err := EnsureHostIPs(&st); err != nil {
+		t.Fatal(err)
+	}
+	shared := netip.MustParseAddr("100.65.0.1")
+	unnamed := netip.MustParseAddr("100.65.0.2")
+	homeEff, workEff := netip.MustParseAddr("100.127.0.10"), netip.MustParseAddr("100.127.0.11")
+	workUnnamedEff := netip.MustParseAddr("100.127.0.12")
+	statuses := []tailmixprofile.Status{
+		{
+			ProfileID: "home", MagicDNSSuffix: "home.test", SelfNodeID: "self", SelfDNSName: "me.home.test",
+			SelfIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")},
+			Peers:   []tailmixprofile.PeerStatus{{NodeID: "db", DNSName: "db.home.test", TailscaleIPs: []netip.Addr{shared}}},
+		},
+		{
+			ProfileID: "work", MagicDNSSuffix: "work.test", SelfNodeID: "self", SelfDNSName: "me.work.test",
+			SelfIPs: []netip.Addr{netip.MustParseAddr("100.64.0.2")},
+			Peers: []tailmixprofile.PeerStatus{
+				{NodeID: "db", DNSName: "db.work.test", TailscaleIPs: []netip.Addr{shared}},
+				{NodeID: "nameless", TailscaleIPs: []netip.Addr{unnamed}},
+			},
+		},
+	}
+	leases := []effectiveip.Lease{
+		{NodeKey: effectiveip.NodeKey{ProfileID: "home", NodeID: "db", CanonicalIP: shared}, EffectiveIP: homeEff},
+		{NodeKey: effectiveip.NodeKey{ProfileID: "work", NodeID: "db", CanonicalIP: shared}, EffectiveIP: workEff},
+		{NodeKey: effectiveip.NodeKey{ProfileID: "work", NodeID: "nameless", CanonicalIP: unnamed}, EffectiveIP: workUnnamedEff},
+	}
+	policy := routingpolicy.DNSPlan{Exact: []routingpolicy.DNSEntry{
+		{Domain: "home-corp.example", ProfileID: "home", Active: true},
+		{Domain: "work-corp.example", ProfileID: "work", Active: true},
+	}}
+	got, err := DNSLiveConfig(st, statuses, leases, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[netip.Addr]netip.Addr{
+		"home-corp.example": {shared: homeEff, netip.MustParseAddr("100.64.0.1"): st.NATIP},
+		"work-corp.example": {shared: workEff, unnamed: workUnnamedEff, netip.MustParseAddr("100.64.0.2"): st.NATIP},
+	}
+	bound := 0
+	for _, route := range got.Routes {
+		if route.ProfileID == "" {
+			continue
+		}
+		bound++
+		if w, ok := want[route.Suffix]; !ok || !reflect.DeepEqual(route.Addresses, w) {
+			t.Errorf("route %q (profile %q) addresses = %v, want %v", route.Suffix, route.ProfileID, route.Addresses, w)
+		}
+	}
+	if bound != len(want) {
+		t.Fatalf("profile routes = %+v, want %d routes", got.Routes, len(want))
+	}
+}
+
 // A name outside any MagicDNS suffix is answered only when exactly one profile
 // owns it, either alone or through an active exact DNS route.
 func TestDNSLiveConfigSharedNames(t *testing.T) {
@@ -43,7 +102,8 @@ func TestDNSLiveConfigSharedNames(t *testing.T) {
 		{ProfileID: "home", Name: "DB.shared.test.", EffectiveIP: effectiveV6},
 		{ProfileID: "home", Name: "db.shared.test", EffectiveIP: st.NATIP},
 	}
-	homeOwnsShared := []tailmixdns.Route{{Suffix: "shared.test", ProfileID: "home"}}
+	homeAddresses := map[netip.Addr]netip.Addr{peerV4: effectiveV4, peerV6: effectiveV6, netip.MustParseAddr("100.64.0.1"): st.NATIP}
+	homeOwnsShared := []tailmixdns.Route{{Suffix: "shared.test", ProfileID: "home", Addresses: homeAddresses}}
 	for _, test := range []struct {
 		name        string
 		statuses    []tailmixprofile.Status

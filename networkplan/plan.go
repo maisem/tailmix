@@ -450,6 +450,10 @@ func DNSLiveConfig(st state.State, statuses []tailmixprofile.Status, leases []ef
 		routes = append(routes, route)
 	}
 	sort.Slice(routes, func(i, j int) bool { return routes[i].Suffix < routes[j].Suffix })
+	addresses := splitDNSAddresses(st, statuses, byKey)
+	for i := range routes {
+		routes[i].Addresses = addresses[routes[i].ProfileID]
+	}
 	searchDomains := make([]string, 0, len(policy.Search.Installed))
 	for _, domain := range policy.Search.Installed {
 		searchDomains = append(searchDomains, domain.Domain)
@@ -460,6 +464,33 @@ func DNSLiveConfig(st state.State, statuses []tailmixprofile.Status, leases []ef
 		Routes:        routes,
 		SearchDomains: searchDomains,
 	}, nil
+}
+
+// splitDNSAddresses maps each profile's canonical self and peer or Service
+// addresses to their effective IPs for this host. It covers the whole netmap,
+// not only the names in DNSLiveConfig's records, so a split-DNS answer for a
+// node without a MagicDNS name is still translated. Keys are profile IDs and
+// a profile's map is never used for another profile's routes.
+func splitDNSAddresses(st state.State, statuses []tailmixprofile.Status, byKey map[effectiveip.NodeKey]netip.Addr) map[string]map[netip.Addr]netip.Addr {
+	out := make(map[string]map[netip.Addr]netip.Addr, len(statuses))
+	for _, ps := range statuses {
+		addresses := map[netip.Addr]netip.Addr{}
+		for _, canonical := range ps.SelfIPs {
+			if effective := NATIPFor(st, canonical); effective.IsValid() {
+				addresses[canonical] = effective
+			}
+		}
+		for _, target := range reachableTargets(ps) {
+			for _, canonical := range target.IPs {
+				key := effectiveip.NodeKey{ProfileID: ps.ProfileID, NodeID: target.ID, CanonicalIP: canonical}
+				if effective, ok := byKey[key]; ok && effective.IsValid() {
+					addresses[canonical] = effective
+				}
+			}
+		}
+		out[ps.ProfileID] = addresses
+	}
+	return out
 }
 
 func hasDNSPolicyDomain(domain string, entries []routingpolicy.DNSEntry) bool {
