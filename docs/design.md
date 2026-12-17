@@ -208,15 +208,20 @@ Rules:
 - Configured domains without a current DNS route remain desired but
   are not installed.
 - DNS answers for node and Tailscale Service names return effective IPs.
-- Addresses returned by split DNS follow ordinary host IP routing. A
-  destination that must traverse a tailnet needs a separate IP route policy;
-  DNS bindings do not create application or app-connector routes.
-- tailmix never rewrites an address in a forwarded answer. An address does
-  not say which tailnet it belongs to: the same Tailscale address can name
-  different nodes in different tailnets, or something outside any tailnet.
-  A record that points at a node's tailnet address is therefore not
-  reachable through tailmix. Point the name at the node's MagicDNS name with
-  a CNAME instead.
+- A split-DNS A or AAAA record in an answer for a route bound to profile P is
+  rewritten to the effective IP of a node or Service only when its address is
+  the canonical tailnet address of P's self node or of one of P's peers or
+  Services in P's current netmap. The lookup reads only P's netmap, so the
+  address is interpreted within the tailnet that produced the answer, and only
+  if that tailnet actually contains it. The same Tailscale address can name
+  different nodes in different tailnets, so no other profile's addresses are
+  consulted. Every other address passes unchanged: addresses of other
+  tailnets, unknown CGNAT or ULA addresses, public addresses, and records in
+  the authority or additional sections. A rewritten record uses the MagicDNS
+  TTL, and the answer loses its DNSSEC-authenticated and authoritative marks.
+  Other split-DNS addresses follow ordinary host IP routing. A destination
+  that must traverse a tailnet needs a separate IP route policy; DNS bindings
+  do not create application or app-connector routes.
 - A name does identify its tailnet and node. When a forwarded A or AAAA
   answer's CNAME chain ends at a MagicDNS name tailmix serves, tailmix keeps
   the chain and answers that name itself with the node's effective IPs,

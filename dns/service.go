@@ -31,6 +31,9 @@ type Route struct {
 	ProfileID  string
 	ProfileDNS bool
 	Resolvers  []*dnstype.Resolver
+	// Addresses maps canonical tailnet addresses in ProfileID's netmap to
+	// their effective IPs. Forwarders use it only for answers to this route.
+	Addresses map[netip.Addr]netip.Addr
 }
 
 type LiveConfig struct {

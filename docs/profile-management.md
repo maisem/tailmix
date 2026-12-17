@@ -387,9 +387,13 @@ and DNS-over-HTTPS behavior rather than assuming every resolver is a plain UDP
 address.
 
 This policy routes DNS queries, not arbitrary application connections by
-hostname. MagicDNS node answers contain effective IPs. Addresses returned by
-split DNS follow the host's IP routing policy; reaching one through a tailnet
-requires a corresponding installed IP route binding or accept-all import.
+hostname. MagicDNS node answers contain effective IPs. A split-DNS A or AAAA
+answer for a route bound to profile P that names a self node, peer, or Service
+in P's current netmap is translated to that node's effective IP; the address
+is read only within P, never within another profile. Other addresses returned
+by split DNS follow the host's IP routing policy; reaching one through a
+tailnet requires a corresponding installed IP route binding or accept-all
+import. See `docs/design.md` for the exact rule.
 
 ### DNS search domains
 

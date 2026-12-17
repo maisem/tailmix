@@ -22,7 +22,7 @@ const maxCNAMEChain = 8
 // Upstream resolvers fill in that name's canonical tailnet address, which
 // tailmix does not route. A name identifies the tailnet and node it belongs
 // to, so tailmix can answer it with the node's effective IP. A bare address
-// in an answer carries no such identity and is never rewritten.
+// is rewritten only through its route's own profile (see rewriteAddresses).
 type MagicDNSNames struct {
 	suffixes []dnsname.FQDN
 	hosts    map[dnsname.FQDN][]netip.Addr
